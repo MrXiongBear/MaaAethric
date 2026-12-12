@@ -1,0 +1,10 @@
+{
+  "_说明": "把这个文件复制成 config/user.json 后按需覆盖配置；升级发布包不会覆盖 user.json。可覆盖 adb / combat / exploration / interaction / monument 等任意公共配置段。",
+  "adb": {
+    "address": "127.0.0.1:16384",
+    "auto_detect": true
+  },
+  "combat": {
+    "skill_keyword": "堡垒"
+  }
+}

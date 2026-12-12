@@ -222,14 +222,17 @@ def write_meta(stage: Path, version: str, with_runtime: bool) -> None:
         f"mode=event_monument_12f\nportable_runtime={'yes' if with_runtime else 'no'}\n",
         encoding="utf-8",
     )
-    example = {
-        "_说明": "把这个文件复制成 config/user.json 后按需覆盖配置；升级发布包不会覆盖 user.json。",
-        "adb": {"address": "127.0.0.1:16384", "auto_detect": True},
-        "combat": {"skill_keyword": "堡垒"},
-    }
-    (stage / "config" / "user.example.json").write_text(
-        json.dumps(example, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    # user.example.json 以仓库里的版本为准（单一事实来源），缺失时才现场兜底生成
+    example_path = stage / "config" / "user.example.json"
+    if not example_path.exists():
+        example = {
+            "_说明": "把这个文件复制成 config/user.json 后按需覆盖配置；升级发布包不会覆盖 user.json。",
+            "adb": {"address": "127.0.0.1:16384", "auto_detect": True},
+            "combat": {"skill_keyword": "堡垒"},
+        }
+        example_path.write_text(
+            json.dumps(example, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
 
 
 def verify_runtime(stage: Path, with_runtime: bool) -> bool:
