@@ -287,6 +287,10 @@ class RuntimeHub:
         self.skill_cached_box: Optional[tuple[int, int, int, int]] = None
         self.reroll_count: int = 0
         self.last_floor_num: int = 0
+        # 大跨度跳层防抖记忆：同一楼层读数连续出现的帧数与首次出现时间（v1.1.1）
+        self.floor_reading_value: int = 0
+        self.floor_reading_frames: int = 0
+        self.floor_reading_since: float = 0.0
         self.total_floors: int = int(mode_cfg.get("expected_floors", EVENT_MONUMENT_FLOORS))
         self.target_monument_to_open: Optional[str] = None
         # 记录当前格尝试点击却未进入战斗的远端标签位置，避免原地重复点击隔壁房间的标签
@@ -438,6 +442,24 @@ class RuntimeHub:
             self.recent_step_frames.clear()
             self.reset_battle_state()
             self.wait_stats = {}
+
+    def note_floor_reading(self, raw_floor: int) -> tuple[int, float]:
+        """记录本帧原始楼层读数，返回（同一读数连续出现的帧数含本帧, 已持续秒数）。"""
+        now = time.time()
+        if int(raw_floor) != self.floor_reading_value:
+            self.floor_reading_value = int(raw_floor)
+            self.floor_reading_frames = 1
+            self.floor_reading_since = now
+        else:
+            self.floor_reading_frames += 1
+        return self.floor_reading_frames, max(0.0, now - self.floor_reading_since)
+
+    def forget_floor_context(self) -> None:
+        """退塔/开启新碑/翻车时清掉上一座碑的楼层记忆，防止跨碑残留把新碑锁在高层。"""
+        self.last_floor_num = 0
+        self.floor_reading_value = 0
+        self.floor_reading_frames = 0
+        self.floor_reading_since = 0.0
 
 
 # ==================== 控制器与 OCR 辅助工具 ====================
@@ -961,6 +983,17 @@ PRESS_TO_FIGHT_SUPPRESS_SEC: float = 8.0
 # 双选项面板开启失败（如误进 13 层普通模式）后重试时，卡片落点下移的像素数
 CARD_SELECT_RETRY_OFFSET_PX: int = 90
 
+# ===== 大跨度跳层防抖（v1.1.1，2026-12-12 实机日志）=====
+# 某一帧把「房间 3 OF 12」读成 11，单调递增护栏会把已知层抬到 11；之后所有正常的 3 都被
+# 判成「回退」拒掉，整座碑从此永久锁死在 11 层（实机在 3 层空转 5 分钟）。正常爬塔只会 +1，
+# 因此向上跳 >= 3 层必须连续 2 帧同值且持续 0.8s 才采信；低读数也要连续 3 帧同值才认，
+# 让被毒化的层号能在几秒内自愈，而不是锁死整局。
+FLOOR_JUMP_DEBOUNCE_STEP: int = 3
+FLOOR_JUMP_CONFIRM_FRAMES: int = 2
+FLOOR_JUMP_CONFIRM_SEC: float = 0.8
+FLOOR_REVERT_CONFIRM_FRAMES: int = 3
+FLOOR_REVERT_CONFIRM_SEC: float = 1.5
+
 
 def is_wrong_monument_mode(total_floors: int, expected_floors: int = EVENT_MONUMENT_FLOORS) -> bool:
     """进图后判定层数与当前模式是否相符（不等于 expected_floors 即判为进错模式）。
@@ -977,12 +1010,39 @@ def is_wrong_monument_mode(total_floors: int, expected_floors: int = EVENT_MONUM
     return tot != int(expected_floors)
 
 
-def apply_monotonic_floor_guard(cur_f: int, tot_f: int, known_floor: int) -> tuple[int, bool]:
+def apply_monotonic_floor_guard(
+    cur_f: int,
+    tot_f: int,
+    known_floor: int,
+    jump_seen_frames: int = 0,
+    jump_seen_secs: float = 0.0,
+) -> tuple[int, bool]:
     """楼层单调递增护栏：同一座碑内不允许读回更小的层号（OCR 漏读会掉回 1 层导致空转）。
 
-    返回 (采用层号, 是否触发护栏)。
+    返回 (采用层号, 是否触发护栏)。jump_seen_frames / jump_seen_secs 是「本帧这个读数已经
+    连续出现多少帧、持续多少秒」，由 RuntimeHub.note_floor_reading() 提供；离线单测可直接传。
+    v1.1.1：向上跳 >= 3 层与向下回退都要连续帧确认，单帧误读不再能改写已知层。
     """
-    if known_floor >= 2 and known_floor <= tot_f and cur_f < known_floor:
+    if known_floor < 2 or known_floor > tot_f:
+        return cur_f, False
+    if cur_f < known_floor:
+        # 读数比已知层低：默认判漏读并保持已知层。只有同一低值连续多帧同值才认「真在低层」，
+        # 否则一旦被单帧误读毒化，后面所有正确的层号都会被永久拒掉。1 层有「之路」证据兜底，
+        # 这里不接管 1 层（避免把「掉回 1 层」的老问题放回来）。
+        if (
+            cur_f >= 2
+            and jump_seen_frames >= FLOOR_REVERT_CONFIRM_FRAMES
+            and jump_seen_secs >= FLOOR_REVERT_CONFIRM_SEC
+        ):
+            return cur_f, False
+        return known_floor, True
+    if cur_f - known_floor >= FLOOR_JUMP_DEBOUNCE_STEP:
+        # 向上大跨度跳层：正常爬塔只会 +1，先按已知层保持，连续 2 帧同值才采信
+        if (
+            jump_seen_frames >= FLOOR_JUMP_CONFIRM_FRAMES
+            and jump_seen_secs >= FLOOR_JUMP_CONFIRM_SEC
+        ):
+            return cur_f, False
         return known_floor, True
     return cur_f, False
 
@@ -1492,11 +1552,16 @@ class RoomFloorReco(CustomRecognition):
                 cur_f = fixed
 
         # ITEM-008 单调递增护栏：同一座碑内 OCR 漏读掉回更小层号时，按已知层保持推进，杜绝回退第 1 层空转
-        guarded_f, guarded = apply_monotonic_floor_guard(cur_f, tot_f, self.hub.last_floor_num)
+        # v1.1.1：大跨度跳层与回退都要连续帧确认，单帧把 3 读成 11 不许改写已知层（否则整座碑锁死）
+        jump_frames, jump_secs = self.hub.note_floor_reading(cur_f)
+        guarded_f, guarded = apply_monotonic_floor_guard(
+            cur_f, tot_f, self.hub.last_floor_num, jump_frames, jump_secs
+        )
         if guarded:
+            direction = "回退" if cur_f < self.hub.last_floor_num else "大跨度跳层"
             print(
-                f"[Floor] 楼层号回退（读到 {cur_f} < 已知 {self.hub.last_floor_num}，总数 {tot_f}）"
-                f"-> 单调递增护栏保持第 {guarded_f} 层"
+                f"[Floor] 楼层号{direction}（读到 {cur_f}，已知 {self.hub.last_floor_num}，总数 {tot_f}，"
+                f"同值 {jump_frames} 帧 {jump_secs:.1f}s）-> 单调递增护栏保持第 {guarded_f} 层"
             )
             cur_f = guarded_f
         self.hub.sync_floor(cur_f, tot_f)
@@ -1697,6 +1762,7 @@ def exit_monument_room(ctrl: Controller, hub: RuntimeHub, max_tries: int = 3) ->
     for attempt in range(1, max_tries + 1):
         img = ensure_720p(ctrl.post_screencap().wait().get())
         if not has_leave_room_button(img, hub.templates_dir):
+            hub.forget_floor_context()
             return True
         print(f"[LeaveRoom] 仍在纪念碑房间内，点击左上「离开」(53,148) 退塔 (尝试 {attempt}/{max_tries})...")
         ctrl.post_click(53, 148).wait()
@@ -1711,7 +1777,10 @@ def exit_monument_room(ctrl: Controller, hub: RuntimeHub, max_tries: int = 3) ->
             ctrl.post_click(*LEAVE_CONFIRM_CLICK_POINT).wait()
             if not hub.sleep(1.2):
                 return False
-    return not has_leave_room_button(ensure_720p(ctrl.post_screencap().wait().get()), hub.templates_dir)
+    left = not has_leave_room_button(ensure_720p(ctrl.post_screencap().wait().get()), hub.templates_dir)
+    if left:
+        hub.forget_floor_context()
+    return left
 
 
 class DefeatScreenReco(CustomRecognition):
@@ -2785,6 +2854,8 @@ class SelectEventCardAndOpenAct(CustomAction):
             return False
         ctrl = context.tasker.controller
         lp_ms = max(1600, self.hub.open_long_press_ms)
+        # v1.1.1：开启新碑前必须清掉上一座碑的楼层记忆（跨碑残留会把新碑第 3 层锁死成 11 层）
+        self.hub.forget_floor_context()
 
         for attempt in range(2):
             if self.hub.should_stop():
@@ -2897,7 +2968,7 @@ class RecordTimerAndLeaveAct(CustomAction):
             exit_monument_room(ctrl, self.hub)
             if m_name:
                 self.hub.state.mark_monument_failed(m_name)
-            self.hub.last_floor_num = 0
+            self.hub.forget_floor_context()
             return False
 
         if m_name:
@@ -2998,7 +3069,7 @@ class EnterDailySlotAct(CustomAction):
 
         if chosen_monument:
             self.hub.state.set_current_monument(chosen_monument)
-        self.hub.last_floor_num = 0
+        self.hub.forget_floor_context()
         self.hub.reset_battle_state()
 
         print(f"[DailySlot] 点击槽位绿色「继续」({cx}, {cy}), 目标纪念碑={chosen_monument}")
@@ -3595,7 +3666,7 @@ class ExploreNormalFloorAct(CustomAction):
             ctrl.post_click(*LEAVE_CONFIRM_CLICK_POINT).wait()
             if not self.hub.sleep(1.2):
                 return False
-        self.hub.last_floor_num = 0
+        self.hub.forget_floor_context()
         self.hub.platform_no_path_count = 0
         self.hub.opens_without_progress = 0
         self.hub.minimap_opens_this_floor = 0
@@ -3988,7 +4059,7 @@ class LeaveCompletedMonumentAct(CustomAction):
         print(f"[Complete] 纪念碑攻略完成！点击「离开纪念碑」({bx}, {by}) 返回大地图。")
         ctrl.post_click(bx, by).wait()
         self.hub.state.mark_monument_completed()
-        self.hub.last_floor_num = 0
+        self.hub.forget_floor_context()
         self.hub.reset_battle_state()
         time.sleep(1.6)
         return True
@@ -4187,7 +4258,7 @@ class CombatDefeatSkipAct(CustomAction):
         cur_m = self.hub.state.round_state.get("current_monument")
         print(f"[Defeat] 检测到战斗翻车/阵亡！将纪念碑 [{cur_m}] 标记为本轮跳过，安全退回大地图。")
         self.hub.state.mark_monument_failed(cur_m)
-        self.hub.last_floor_num = 0
+        self.hub.forget_floor_context()
         self.hub.reset_battle_state()
 
         # 1. 阵亡结算页：只点「继续/离开/返回/确定」，绝不点「复活」重进同一座碑

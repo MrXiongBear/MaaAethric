@@ -59,6 +59,7 @@ from custom.maa_custom import (
     floor1_evidence,
     install_click_jitter,
     is_clean_overworld_image,
+    is_wrong_monument_mode,
     register_all_custom_components,
 )
 from custom.mock_controller import MockScreenshotController
@@ -1806,6 +1807,19 @@ def run_test_004(config: dict[str, Any]) -> bool:
     )
     print("  [12] 连续 2 帧零绿边+无怪标签才仲裁清队列；画面仍有怪标签时保持拒绝 [PASS]")
 
+    # [13] v1.1.1 回归：确认清层后重新扫到活怪必须撤销清层标记
+    # （实机 23:24~23:30 有 70 帧同时出现「绿边怪=5@[0,1,2,4,5]」和「已确认 0 绿边怪残留」，
+    #  导致满世界找还不存在的「开启之门」，在 P2↔P3 之间来回撞墙 5 分钟）
+    stale = FloorNavigator()
+    stale.sync_from_minimap_graph(graph_of(4), room_has_monster_tag=False)
+    stale.sync_from_minimap_graph(graph_of(4), room_has_monster_tag=False)
+    assert stale.minimap_verified_clear is True and not stale.monster_platforms
+    stale.sync_from_minimap_graph(graph_of(4, monsters={0: [(70, 300)]}))
+    assert stale.minimap_verified_clear is False, "重新扫到活怪必须撤销「已确认清层」标记"
+    assert stale.monster_platforms == {0: [(70, 300)]}, stale.monster_platforms
+    assert stale._choose_target_platform_set() == {0}, "清怪阶段 BFS 目标必须是怪点石台"
+    print("  [13] 清层后重扫到活怪 -> 撤销清层标记、BFS 目标回到怪点石台 [PASS]")
+
     print("========== [TEST-004] 全部断言通过！ ==========\n")
     return True
 
@@ -1844,7 +1858,26 @@ def run_test_008(config: dict[str, Any]) -> bool:
     assert apply_monotonic_floor_guard(12, 13, 11) == (12, False), "正常推进不拦"
     assert apply_monotonic_floor_guard(1, 12, 0) == (1, False), "刚进塔（已知 0）不拦"
     assert apply_monotonic_floor_guard(3, 12, 3) == (3, False)
+    # v1.1.1：单帧把 3 读成 11 不许改写已知层，否则之后所有正常的 3 都会被当「回退」拒掉、整座碑锁死
+    assert apply_monotonic_floor_guard(11, 12, 3, 1, 0.0) == (3, True), "上跳 8 层的单帧读数不得采信"
+    assert apply_monotonic_floor_guard(11, 12, 3, 2, 0.1) == (3, True), "2 帧但不足 0.8s 仍不采信"
+    assert apply_monotonic_floor_guard(11, 12, 3, 2, 1.2) == (11, False), "连续 2 帧同值且 >=0.8s 才采信"
+    # 反方向：被毒化后同一低值连续 3 帧 + >=1.5s 才认回退（可自愈）；1 层仍由「之路」证据兜底
+    assert apply_monotonic_floor_guard(3, 12, 11, 1, 0.2) == (11, True), "回退单帧不得改写已知层"
+    assert apply_monotonic_floor_guard(3, 12, 11, 3, 2.0) == (3, False), "连续 3 帧同值才认回退"
+    assert apply_monotonic_floor_guard(1, 12, 11, 9, 9.0) == (11, True), "掉回 1 层仍由护栏保持"
     print("  [3] 同碑内 1 层回退被护栏拉回已知层，新碑/正常推进不受影响 [PASS]")
+
+    # [3c] 防抖记忆 + 退塔清上下文：跨碑残留必须被清掉
+    hub_g = RuntimeHub(PROJECT_ROOT, config)
+    hub_g.last_floor_num = 3
+    frames, secs = hub_g.note_floor_reading(11)
+    assert frames == 1 and secs >= 0.0, (frames, secs)
+    assert hub_g.note_floor_reading(11)[0] == 2, "同一读数连续出现必须累加"
+    assert hub_g.note_floor_reading(3)[0] == 1, "换了读数必须从 1 重新计数"
+    hub_g.forget_floor_context()
+    assert hub_g.last_floor_num == 0 and hub_g.floor_reading_frames == 0 and hub_g.floor_reading_value == 0
+    print("  [3c] 防抖计数按读数连续帧累加；退塔/开新碑清空楼层上下文 [PASS]")
 
     # [3b] 总层数锁定：同碑内 OCR 把 13 读成 12 时不采信
     assert apply_total_floors_lock(12, 13, 5) == (13, True), "13 层碑中途读成 12 要锁回 13"
@@ -1857,6 +1890,15 @@ def run_test_008(config: dict[str, Any]) -> bool:
     assert is_wrong_monument_mode(12) is False
     assert is_wrong_monument_mode(0) is False and is_wrong_monument_mode(None) is False
     print("  [4] 进图后 13 层判定为误进普通模式，12 层视为活动模式 [PASS]")
+
+    # [5] v1.1 崩溃回归：Phase 2 校验用的 is_wrong_monument_mode 必须在 main 模块级导入
+    main_mod = sys.modules.get("__main__")
+    assert main_mod is not None and "is_wrong_monument_mode" in main_mod.__dict__, (
+        "main.py 必须在模块级导入 is_wrong_monument_mode，否则 Phase 2 模式校验直接 NameError"
+    )
+    assert main_mod.is_wrong_monument_mode(13, 12) is True
+    assert main_mod.is_wrong_monument_mode(12, 12) is False
+    print("  [5] main 模块级已导入 is_wrong_monument_mode，Phase 2 模式校验不再 NameError [PASS]")
 
     print("========== [TEST-008] 全部断言通过！ ==========\n")
     return True

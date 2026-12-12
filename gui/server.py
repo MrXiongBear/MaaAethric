@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import ctypes.wintypes as wintypes
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from urllib.parse import parse_qs
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -33,14 +35,23 @@ BASE_DIR = GUI_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-APP_VERSION = "1.1"
+APP_VERSION = "1.1.1"
 STATIC_DIR = GUI_DIR / "static"
 STATE_DIR = BASE_DIR / "state"
 LOGS_DIR = BASE_DIR / "logs"
 CONFIG_PATH = BASE_DIR / "config.json"
 USER_CONFIG_PATH = BASE_DIR / "config" / "user.json"
 
-HEARTBEAT_TIMEOUT_SEC = 6.0
+# 心跳超时只作为「拿不到浏览器进程句柄」时的孤儿清理兜底，且 bot 运行中永不生效。
+HEARTBEAT_TIMEOUT_SEC = 300.0
+# 窗口进程退出收尾：Edge 启动器可能先把活移交给别的进程再自己退出，所以刚启动的 GRACE 秒内不认；
+# 页面还在心跳（后台节流已用 --disable-*-throttling 关掉）就说明窗口没关，同样不收尾。
+BROWSER_EXIT_GRACE_SEC = 12.0
+BROWSER_EXIT_STALE_SEC = 6.0
+BROWSER_EXIT_CONFIRM_SEC = 3.0
+# pagehide/beacon 只是「窗口卸载」提示：按 F5 刷新也会触发，所以只记提示，
+# 等心跳真空 + 浏览器句柄消失才收尾，绝不因为一次刷新把服务端关掉。
+UNLOAD_HINT_STALE_SEC = 4.0
 STOP_GRACE_SEC = 8.0
 LOG_KEEP = 3000
 
@@ -71,17 +82,44 @@ def _log_file_path() -> Path:
     return LOGS_DIR / f"gui-{time.strftime('%Y%m%d')}.log"
 
 
+_NOISE_SUBSTRINGS: tuple[str, ...] = (
+    "after convert, x_point:",
+    "nemu_connect",
+    "connect not same day",
+    "product: mumuplayer",
+)
+_NOISE_DEVICE_RE = re.compile(
+    r"^\s*x:\s*\d+,\s*y:\s*\d+,\s*width:\s*\d+,\s*height:\s*\d+", re.IGNORECASE
+)
+
+
+def should_push_to_frontend(text: str) -> bool:
+    """判断一行日志是否推给前端：只挡 MaaFramework 底层坐标噪音，业务行一律保留。"""
+    line = str(text).replace("\r", "").strip()
+    if not line:
+        return False
+    low = line.lower()
+    for needle in _NOISE_SUBSTRINGS:
+        if needle in low:
+            return False
+    if _NOISE_DEVICE_RE.match(line):
+        return False
+    return True
+
+
 def append_log(kind: str, text: str) -> None:
-    """把一行日志同时塞进内存环形缓冲（给前端）和 logs/gui-YYYYMMDD.log（给事后排查）。"""
+    """日志落盘保持全量；内存环形缓冲（给前端）只收非噪音行。"""
     global _LOG_SEQ
     line = str(text).replace("\r", "").rstrip()
     if not line.strip():
         return
+    push = should_push_to_frontend(line)
     with _LOG_LOCK:
-        _LOG_SEQ += 1
-        _LOG_LINES.append(
-            {"seq": _LOG_SEQ, "t": time.strftime("%H:%M:%S"), "kind": kind, "text": line}
-        )
+        _LOG_SEQ += 1  # seq 对每一行都递增，过滤只影响是否入缓冲，since 增量拉取不受影响
+        if push:
+            _LOG_LINES.append(
+                {"seq": _LOG_SEQ, "t": time.strftime("%H:%M:%S"), "kind": kind, "text": line}
+            )
     try:
         with _LOG_FILE_LOCK:
             LOGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -448,8 +486,112 @@ def edge_executable() -> Optional[str]:
     return found
 
 
+# 桌面窗口进程句柄：watchdog 靠它判断「窗口还在不在」，不靠浏览器心跳。
+_BROWSER_LOCK = threading.Lock()
+_BROWSER_PROC: Optional[subprocess.Popen[Any]] = None
+_BROWSER_MODE = "none"
+
+
+def _record_browser(proc: subprocess.Popen[Any], mode: str) -> None:
+    global _BROWSER_PROC, _BROWSER_MODE
+    with _BROWSER_LOCK:
+        _BROWSER_PROC = proc
+        _BROWSER_MODE = mode
+
+
+def find_app_window_pid(needle: str = "MaaAethric") -> Optional[int]:
+    """枚举顶层窗口，返回标题含 needle 的可见窗口所属进程号（找不到返回 None）。
+
+    为什么不只看 msedge 进程句柄：实机 2026-12-12 验证到 Edge 启动器会把活移交给已有
+    browser 进程后自己退出（poll() 立刻非 None），窗口却明明还在——只看句柄会误判「窗口已关」。
+    窗口标题来自页面 <title>（MaaAethric v1.1.1），比启动器进程更接近用户看到的事实。
+    """
+    if os.name != "nt":
+        return None
+    user32 = ctypes.windll.user32
+    found: list[int] = []
+    enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _visit(hwnd: int, _lparam: int) -> bool:
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        if needle in buf.value:
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            found.append(int(pid.value))
+        return True
+
+    user32.EnumWindows(enum_proc(_visit), 0)
+    return found[0] if found else None
+
+
+def browser_process() -> Optional[subprocess.Popen[Any]]:
+    with _BROWSER_LOCK:
+        return _BROWSER_PROC
+
+
+def browser_snapshot() -> dict[str, Any]:
+    """给 /api/status 用的窗口进程状态；没有句柄（--no-browser / 回落默认浏览器）时 alive=False。"""
+    with _BROWSER_LOCK:
+        proc = _BROWSER_PROC
+        mode = _BROWSER_MODE
+    window_pid = find_app_window_pid()
+    alive = window_pid is not None or (proc is not None and proc.poll() is None)
+    return {
+        "browser": mode,
+        "browser_alive": alive,
+        "browser_pid": proc.pid if (proc is not None and proc.poll() is None) else None,
+        "window_pid": window_pid,
+    }
+
+
+def _split_env_command(cmd: str) -> list[str]:
+    """拆 MAA_GUI_BROWSER_CMD：支持双引号包住带空格的路径，不做反斜杠转义。"""
+    tokens: list[str] = []
+    buf: list[str] = []
+    in_quote = False
+    for ch in cmd:
+        if ch == '"':
+            in_quote = not in_quote
+            continue
+        if ch.isspace() and not in_quote:
+            if buf:
+                tokens.append("".join(buf))
+                buf = []
+            continue
+        buf.append(ch)
+    if buf:
+        tokens.append("".join(buf))
+    return tokens
+
+
 def open_app_window(url: str) -> str:
-    """用 Edge app 模式弹无地址栏独立窗口；找不到 Edge 就回落默认浏览器。"""
+    """用 Edge app 模式弹无地址栏独立窗口；MAA_GUI_BROWSER_CMD 存在时改用测试替身命令。"""
+    fake_cmd = os.environ.get("MAA_GUI_BROWSER_CMD", "").strip()
+    if fake_cmd:
+        argv = _split_env_command(fake_cmd)
+        if argv:
+            try:
+                proc = subprocess.Popen(
+                    [*argv, url],
+                    cwd=str(BASE_DIR),
+                    close_fds=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    **_no_window_kwargs(),
+                )
+                _record_browser(proc, "fake")
+                append_log("gui", f"[GUI] 已用 MAA_GUI_BROWSER_CMD 拉起浏览器替身（pid={proc.pid}）。")
+                return "fake"
+            except Exception as exc:  # noqa: BLE001
+                append_log("gui", f"[GUI] MAA_GUI_BROWSER_CMD 启动失败（{exc}），回落默认浏览器。")
+        else:
+            append_log("gui", "[GUI] MAA_GUI_BROWSER_CMD 为空，回落默认浏览器。")
     edge = edge_executable()
     if not edge:
         webbrowser.open(url)
@@ -460,7 +602,7 @@ def open_app_window(url: str) -> str:
     except Exception:  # noqa: BLE001
         profile = BASE_DIR / "state" / "edge-profile"
         profile.mkdir(parents=True, exist_ok=True)
-    subprocess.Popen(
+    proc = subprocess.Popen(
         [
             edge,
             f"--app={url}",
@@ -472,9 +614,13 @@ def open_app_window(url: str) -> str:
             "--disable-extensions",
             "--disable-sync",
             "--disable-features=msEdgeSidebarV3",
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows",
         ],
         close_fds=True,
     )
+    _record_browser(proc, "edge-app")
     return "edge-app"
 
 
@@ -487,6 +633,7 @@ _EXIT_LOCK = threading.Lock()
 _SHUTDOWN_STARTED = False
 _HB_LOCK = threading.Lock()
 _HEARTBEAT = {"seen": False, "last": 0.0, "count": 0}
+_UNLOAD_HINT = {"ts": 0.0}
 _START_TS = time.time()
 _LOCK_PATH = STATE_DIR / "gui.lock"
 _WATCHDOG_ENABLED = True
@@ -505,6 +652,18 @@ def note_heartbeat() -> None:
         _HEARTBEAT["seen"] = True
         _HEARTBEAT["last"] = time.time()
         _HEARTBEAT["count"] += 1
+
+
+def note_unload_hint() -> None:
+    """记录一次 pagehide/beforeunload 的 sendBeacon 提示（不解散服务，刷新也会触发）。"""
+    with _HB_LOCK:
+        _UNLOAD_HINT["ts"] = time.time()
+
+
+def unload_hint_age() -> Optional[float]:
+    with _HB_LOCK:
+        ts = float(_UNLOAD_HINT["ts"] or 0.0)
+    return None if ts <= 0 else round(time.time() - ts, 2)
 
 
 def collect_monuments() -> dict[str, Any]:
@@ -589,6 +748,8 @@ def api_status() -> dict[str, Any]:
             "heartbeat_age": heartbeat_age(),
             "heartbeat_count": _HEARTBEAT["count"],
             "watchdog": _WATCHDOG_ENABLED,
+            "heartbeat_timeout": HEARTBEAT_TIMEOUT_SEC,
+            **browser_snapshot(),
         },
         "runner": snap,
         "mode": mon["mode"],
@@ -769,7 +930,8 @@ class Handler(BaseHTTPRequestHandler):
             self._error(500, str(exc))
 
     def do_POST(self) -> None:  # noqa: N802
-        path = self.path.split("?", 1)[0]
+        raw_path, _, query = self.path.partition("?")
+        path = raw_path
         try:
             if path == "/api/heartbeat":
                 note_heartbeat()
@@ -826,6 +988,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, **_RUNNER.start(build_child_argv("test_all"), "test_all")})
                 return
             if path == "/api/shutdown":
+                # sendBeacon 走 ?src=unload：只记提示，交给 watchdog 等心跳真空再收尾
+                if (parse_qs(query).get("src") or [""])[0] == "unload":
+                    note_unload_hint()
+                    self._json({"ok": True, "hint": "unload"})
+                    return
                 self._json({"ok": True, "bye": True})
                 request_exit("前端请求退出")
                 return
@@ -927,14 +1094,46 @@ def request_exit(reason: str) -> None:
 
 
 def watchdog_loop() -> None:
+    """收尾规则（v1.1.1）：
+    1. bot 子进程在跑：绝不退出（窗口最小化 / 后台节流 / 心跳断掉都不算收工）；
+    2. 桌面窗口还在（标题可枚举）或浏览器进程还活：继续跑；
+    3. 页面心跳还新鲜：继续跑（句柄移交 / 旧浏览器被节流都不误杀）；
+    4. 三者都消失并连续确认 BROWSER_EXIT_CONFIRM_SEC 秒：才优雅收尾。"""
+    global _WINDOW_GONE_SINCE
     while not _STOP_EVENT.wait(1.0):
         if not _WATCHDOG_ENABLED:
             continue
-        with _HB_LOCK:
-            seen = _HEARTBEAT["seen"]
-            last = _HEARTBEAT["last"]
-        if seen and (time.time() - last) > HEARTBEAT_TIMEOUT_SEC:
+        if _RUNNER is not None and _RUNNER.running():
+            # 挂机是主业：窗口最小化 / 后台节流 / 心跳断掉都不能杀掉 bot 子进程。
+            _WINDOW_GONE_SINCE = 0.0
+            continue
+        now = time.time()
+        age = heartbeat_age()  # None = 本次启动后还没收到过心跳
+        window_pid = find_app_window_pid()
+        if window_pid is not None:
+            _WINDOW_GONE_SINCE = 0.0
+            continue
+        proc = browser_process()
+        if proc is not None and proc.poll() is None:
+            _WINDOW_GONE_SINCE = 0.0
+            continue
+        if age is not None and age < BROWSER_EXIT_STALE_SEC:
+            _WINDOW_GONE_SINCE = 0.0
+            continue
+        mode = browser_snapshot()["browser"]
+        if mode == "none" and age is None and unload_hint_age() is None:
+            continue  # --no-browser 开发模式且从没有页面：不靠猜收尾
+        if age is not None and age > HEARTBEAT_TIMEOUT_SEC:
             request_exit(f"界面窗口已关闭（{HEARTBEAT_TIMEOUT_SEC:.0f} 秒无心跳）")
+            return
+        if now - _START_TS < BROWSER_EXIT_GRACE_SEC:
+            continue  # 启动宽限：Edge 启动器移交 + 页面加载都需要时间
+        if _WINDOW_GONE_SINCE <= 0.0:
+            _WINDOW_GONE_SINCE = now
+            append_log("gui", "[GUI] 桌面窗口与页面心跳都已消失，等待确认后收尾...")
+            continue
+        if now - _WINDOW_GONE_SINCE >= BROWSER_EXIT_CONFIRM_SEC:
+            request_exit("桌面窗口已关闭（窗口与心跳均已消失）")
             return
 
 

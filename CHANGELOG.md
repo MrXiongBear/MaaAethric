@@ -1,5 +1,25 @@
 # CHANGELOG
 
+## v1.1.1 — 2026-12-12
+
+实机 v1.1 日志抓到的 1 个必现崩溃 + 2 个核心逻辑 Bug + 2 个 GUI 体验问题，全部补了离线单测。
+
+### 修复
+- **Phase 2 模式校验必现崩溃（`main.py`）**：模块级 `from custom.maa_custom import (...)` 漏了 `is_wrong_monument_mode`，实机 23:22:35 在 Phase 2 槽位校验处直接 `NameError` 退出。补齐导入，并把「main 模块级必须可见该名字」写进 `--test-008`；pyflakes 全项目 undefined name 归零。
+- **有怪却判定「0 绿边怪残留」死循环（`custom/floor_navigator.py`）**：`sync_from_minimap_graph()` 只在连续 2 帧零怪时把 `minimap_verified_clear` 置 True，却从不复位；一次瞬时 0 怪之后，即使小地图扫出 5 只怪，BFS 仍带着旧标记直奔还不存在的「开启之门」。实机 70 帧同时打印「绿边怪=5@[0,1,2,4,5]」与「小地图已确认 0 绿边怪残留」，在 P2↔P3 之间撞墙 5 分钟。现在本帧扫到活怪即撤销清层标记、切回清怪（`--test-004 [13]`）。
+- **楼层护栏被单帧误读/跨碑残留锁死（`custom/maa_custom.py`）**：单调递增护栏原来只要读数变大就采信——某一帧把「房间 3 OF 12」读成 11 后已知层被抬到 11，之后所有正常的 3 都被当成「回退」拒掉（日志 282 行「楼层号回退…保持第 11 层」）。现在向上跳 ≥3 层要连续 2 帧同值且持续 0.8s 才采信；反方向低读数要连续 3 帧同值且 1.5s 才认回退（1 层仍由「之路」证据兜底）；退塔/开新碑统一走 `forget_floor_context()` 清楼层记忆（`--test-008 [3][3c]`）。
+- **切后台/最小化被判「本地服务已断开」（`gui/`）**：Edge app 窗口加 `--disable-background-timer-throttling` / `--disable-renderer-backgrounding` / `--disable-backgrounding-occluded-windows`；取消 6 秒无心跳自杀，改成「bot 在跑绝不退出 + 窗口还在（标题可枚举）/ 浏览器进程还活 / 心跳新鲜」三重判活，三者都消失并连续确认 3 秒才收尾；`pagehide`/`beforeunload` 用 `sendBeacon('/api/shutdown?src=unload')` 只记提示（按 F5 刷新不会把服务端关掉）。
+- **GUI 日志刷屏（`gui/server.py`）**：前端日志缓冲过滤 MaaFramework 底层坐标噪音（`after convert, x_point:`、`x: .., y: .., width: .., height: ..` 设备行、`nemu_connect`、`connect not same day`、`product: MuMuPlayer`）；`logs/gui-YYYYMMDD.log` 仍全量落盘，`seq` 保持单调，前端增量拉取不受影响（GUI 自检 69 项）。
+
+### 变更
+- 版本号 1.1 → 1.1.1（`gui/server.py`、`VERSION.txt`、`scripts/build_release.py` 默认值）。
+- `start.cmd` 注释与 `MaaAethric.vbs` 抬头同步到 v1.1.1。
+
+### 验收
+- `python main.py --test-all`：14 组全绿（含 GUI 薄壳 69 项），退出码 0。
+- pyflakes 全项目 undefined name = 0。
+- 实机 Edge app 窗口：启动 25s 后窗口标题 `MaaAethric v1.1.1` 可枚举、心跳 2s 一条；关窗 10s 内后端退出、无锁残留、无 `STOP.txt`；「Edge 启动器把活移交给已开窗口」场景不再误判断开。
+
 ## v1.1 — 2026-12-12
 
 新增 MAA 风格桌面客户端。**核心逻辑零改动**：`custom/` 与 `main.py` 的 7 阶段主循环一行没动，只加了一个 `--test-gui` 参数和它的入口函数。

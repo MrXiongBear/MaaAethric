@@ -352,6 +352,13 @@ class FloorNavigator:
         else:
             self.zero_parse_streak = 0
             self.monster_platforms = mapped_monsters
+            if mapped_monsters:
+                # v1.1.1：本帧明明扫到活怪，就必须撤销「已确认清层」标记。否则一次瞬时 0 怪把
+                # minimap_verified_clear 置 True 之后，BFS 会带着旧标记直奔还不存在的「开启之门」，
+                # 在石台间来回撞墙（实机 P2↔P3 空转 5 分钟，日志里 70 帧都是「绿边怪=5」+「0 残留」）。
+                if self.minimap_verified_clear:
+                    print("[Navigator] 重新扫到活怪 -> 撤销「已确认清层」标记，切回清怪 BFS")
+                self.minimap_verified_clear = False
 
         if trusted:
             self.prev_monster_total = total_monsters

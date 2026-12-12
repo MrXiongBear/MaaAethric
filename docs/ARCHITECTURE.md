@@ -1,8 +1,8 @@
-# MaaAethric 架构说明（v1.1 · 模式 `event_monument_12f`）
+# MaaAethric 架构说明（v1.1.1 · 模式 `event_monument_12f`）
 
 这份文档写给**要改代码、加模式、或打包发布的人**：讲清每个文件管什么、功能落在哪个函数、关键阈值为什么是那个数。
-当前版本 **v1.1**（2026-12-12，git tag `v1.1`），默认模式 `event_monument_12f` = 12 层活动纪念碑（全活动怪）。
-v1.1 只加了一层**桌面客户端薄壳**（`gui/` + `MaaAethric.vbs`），探索/战斗/进碑主循环与 v1.0.1 完全一致，见第九节之后新增的「十、013 桌面客户端」。
+当前版本 **v1.1.1**（2026-12-12，git tag `v1.1.1`），默认模式 `event_monument_12f` = 12 层活动纪念碑（全活动怪）。
+v1.1 加了一层**桌面客户端薄壳**（`gui/` + `MaaAethric.vbs`）；v1.1.1 修实机日志抓到的 1 个 Phase 2 `NameError`、2 个核心逻辑 Bug（清层标记不复位、楼层护栏被单帧误读锁死）与 2 个 GUI 体验问题，主循环结构未变，见「十、013 桌面客户端」与 [CHANGELOG.md](../CHANGELOG.md)。
 011 已把「玩法模式」从底座里解耦出去：`custom/modes.py` + `config/modes/*.json` + `main.py --mode/--list-modes`，并补齐 `resource/samples/`（单测样本随包）、`config/user.example.json`（用户覆盖层）、`scripts/build_release.py`（绿色便携打包）、`docs/`（本文件）。
 技术上分两层：**MaaFramework 6.0.0 的 Pipeline JSON 负责「认哪个节点、按什么顺序」**，**Python Custom Recognition/Action 负责「看什么、怎么点」**；所有路径经 `BASE_DIR`（= `main.py` 所在目录）相对定位，整目录搬走也能跑。
 
@@ -190,14 +190,15 @@ v1.1 只加了一层**桌面客户端薄壳**（`gui/` + `MaaAethric.vbs`），�
 | `MaaAethric.vbs` | 双击入口：`cd` 到自身目录，用 `runtime\pythonw.exe`（回落 `.venv` / PATH）**隐藏窗口**启动 `gui\server.py` | Windows Script Host |
 | `gui/server.py` | 本地 HTTP 服务（`127.0.0.1:0` 随机端口）+ `ChildRunner` 子进程托管 + 心跳看门狗 + 单实例锁 + Edge `--app` 开窗 | 仅标准库 |
 | `gui/static/index.html` `app.js` `style.css` | 暗色单页前端：主控台 / 参数设置 / 关于·架构 | 无构建步骤，原生 JS |
-| `gui/test_gui.py` | `--test-gui` 自检（30 项断言） | 标准库 + 替身子进程 |
+| `gui/test_gui.py` | `--test-gui` 自检（69 项断言） | 标准库 + 替身子进程 / 替身浏览器 |
 
 ### 10.1 接口
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/ping` `/api/status` `/api/modes` `/api/config` `/api/logs?since=N` | 只读：状态、模式目录、有效配置、增量日志（环形缓冲 3000 行，落盘 `logs/gui-YYYYMMDD.log`） |
-| POST | `/api/heartbeat` | 前端每 2 秒一次；关窗后 6 秒无心跳触发自动停机 |
+| POST | `/api/heartbeat` | 前端每 2 秒一次；心跳只用于「窗口是否还在」的判活，不再单独触发停机 |
+| POST | `/api/shutdown?src=unload` | `pagehide`/`beforeunload` 的 `sendBeacon`：只记提示，等心跳真空 + 窗口消失才收尾（F5 刷新不会关服务端）；不带 `src` 的 `/api/shutdown` 是显式退出 |
 | POST | `/api/start` `{mode}` | `python -u main.py --mode <id>`，stdout/stderr 合并进日志缓冲 |
 | POST | `/api/stop` `/api/kill` | 优雅停止（写 `STOP.txt`，超 8 秒强杀）/ 立即强杀（`taskkill /F /T`） |
 | POST | `/api/action/open-once` `{monument}` / `/api/action/test-all` | 单碑测试 / 运行自检，同样走子进程与日志管道 |
@@ -207,14 +208,16 @@ v1.1 只加了一层**桌面客户端薄壳**（`gui/` + `MaaAethric.vbs`），�
 
 1. **单任务**：`ChildRunner` 同一时刻只允许一个子进程，避免两个主循环抢同一个模拟器。
 2. **无窗启动**：子进程用 `CREATE_NO_WINDOW` + `STARTF_USESHOWWINDOW(SW_HIDE)`，pythonw 后端不会再为它弹黑框。
-3. **无孤儿**：关窗 → 6 秒无心跳 → 写 `STOP.txt`（`RuntimeHub.should_stop` 每 0.2 秒轮询）→ 等 8 秒 → 强杀 → 删 `STOP.txt` → 后端退出；`--test-gui` 用替身子进程覆盖了这条路径和「优雅停止 / 强杀」两条分支。
+3. **无孤儿（v1.1.1 重写）**：看门狗三重判活——bot 子进程在跑时**绝不退出**；窗口标题 `MaaAethric*` 可枚举（`EnumWindows`）或浏览器进程还活或页面心跳 < 6 秒都算窗口还在；三者都消失并连续确认 3 秒才收尾（写 `STOP.txt`，`RuntimeHub.should_stop` 每 0.2 秒轮询 → 等 8 秒 → 强杀 → 删 `STOP.txt`）。启动有 12 秒宽限，防 Edge 启动器把活移交给已开窗口后自己退出被误判；`--test-gui` 用替身子进程与替身浏览器覆盖「心跳停摆不误杀」「浏览器进程退出后收尾」两条路径。
+   后台节流：`open_app_window()` 给 Edge 加 `--disable-background-timer-throttling` / `--disable-renderer-backgrounding` / `--disable-backgrounding-occluded-windows`，最小化后心跳仍按 2 秒走。
+   日志：`append_log()` 落盘全量，仅前端缓冲过滤 `after convert, x_point:` / `x: .., y: .., width: .., height: ..` / `nemu_connect` / `connect not same day` / `product: MuMuPlayer` 五类噪音。
 4. **单实例**：`state/gui.lock` 记 `pid + port`；再次双击时若锁里的 pid 存活且端口 `/api/ping` 可达，只把已有窗口叫到前面，不起第二个服务。
 5. **不动核心**：GUI 只读 `state/` 与 `config*`，唯一写操作是 `config/user.json`（外加自家 `state/gui.lock` 与 `logs/gui-*.log`）。
 
 ### 10.3 自检与验收
 
 ```bat
-start.cmd --test-gui     :: 30 项：接口契约 / 配置隔离 / 启停 / 强杀 / 关窗清理
+start.cmd --test-gui     :: 69 项：接口契约 / 配置隔离 / 启停 / 强杀 / 噪音过滤 / 心跳停摆不误杀 / 浏览器退出收尾
 start.cmd --test-all     :: 含 GUI 薄壳自检（客户端发起的 --test-all 会自动跳过本轮防止递归）
 ```
 

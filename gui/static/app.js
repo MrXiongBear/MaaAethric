@@ -21,6 +21,28 @@ const STATUS_LABEL = { ready: '就绪', cooldown: '冷却中', running: '进行�
 const PHASE_LABEL = { opening: '开启阶段', exploring: '探索中', fighting: '战斗中', waiting: '冷却等待', idle: '空闲' };
 const KIND_LABEL = { bot: '挂机中', open_once: '单碑测试中', test_all: '自检中' };
 
+/* ---------------- 显式关闭收尾 ---------------- */
+
+let shutdownBeaconSent = false;
+
+function notifyShutdownBeacon() {
+  if (shutdownBeaconSent) return;
+  shutdownBeaconSent = true;
+  try {
+    if (navigator.sendBeacon) {
+      /* ?src=unload：后端只记提示，等心跳真空再收尾，避免 F5 刷新把服务端关掉 */
+      navigator.sendBeacon('/api/shutdown?src=unload', '');
+    } else {
+      fetch('/api/shutdown?src=unload', { method: 'POST', keepalive: true }).catch(() => {});
+    }
+  } catch (err) {
+    /* 收尾通知失败不阻塞页面关闭 */
+  }
+}
+
+window.addEventListener('pagehide', notifyShutdownBeacon);
+window.addEventListener('beforeunload', notifyShutdownBeacon);
+
 /* ---------------- 基础工具 ---------------- */
 
 async function api(path, options = {}) {

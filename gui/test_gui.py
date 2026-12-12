@@ -1,7 +1,8 @@
 """桌面 GUI 薄壳自检（`main.py --test-gui`）。
 
 不连 MuMu、不 import cv2/maa：用替身子进程验证「起进程 → 收日志 → 优雅停止 → 强杀 →
-关窗无心跳自动清理」整条链路，并核对 /api/status、/api/modes、/api/config 的契约，
+bot 运行中停心跳不误杀 → 显式关闭收尾 → 浏览器进程退出自动收尾」整条链路，
+并核对 /api/status、/api/modes、/api/config 的契约、日志噪音过滤，
 以及 config/user.json 之外的文件字节不变。
 """
 
@@ -28,6 +29,15 @@ import os, sys, time
 stop_file = os.path.join(os.getcwd(), "STOP.txt")
 started = time.time()
 print("fake-child start", flush=True)
+# 噪音样本：只允许落盘，不允许推给前端（由 server.should_push_to_frontend 过滤）
+print("NOISE_ONLY after convert, x_point: 1", flush=True)
+print("x: 7101, y: 8901, width: 720, height: 1280, rotation: 0", flush=True)
+print("NOISE_ONLY nemu_connect retry", flush=True)
+print("NOISE_ONLY connect not same day", flush=True)
+print("NOISE_ONLY product: MuMuPlayer 12", flush=True)
+# 业务行：必须保留并推到前端
+print("[Minimap] selftest-business-line 开始探索", flush=True)
+print("[Floor] selftest-business-line 第 1 层", flush=True)
 tick = 0
 while time.time() - started < 300:
     if os.path.exists(stop_file):
@@ -95,6 +105,65 @@ def pid_alive(pid: int) -> bool:
     return _alive(pid)
 
 
+def kill_pid(pid: int) -> None:
+    """强杀本机进程（测试收尾用，失败不抛）。"""
+    if pid <= 0:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                capture_output=True,
+                timeout=10,
+            )
+        else:
+            os.kill(pid, 9)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def launch_server(
+    instance_file: Path, extra_env: dict[str, str], no_browser: bool = True
+) -> tuple[subprocess.Popen[str], str]:
+    """拉起一个后端实例并等它打印 GUI_URL，返回 (进程, base)。"""
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.update(extra_env)
+    argv = [
+        sys.executable,
+        str(BASE_DIR / "gui" / "server.py"),
+        "--port",
+        "0",
+        "--instance-file",
+        str(instance_file),
+    ]
+    if no_browser:
+        argv.insert(2, "--no-browser")
+    proc = subprocess.Popen(
+        argv,
+        cwd=str(BASE_DIR),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+    )
+    base = ""
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        line = proc.stdout.readline() if proc.stdout else ""
+        if not line:
+            if proc.poll() is not None:
+                break
+            continue
+        if line.startswith("GUI_URL="):
+            base = line.strip().split("=", 1)[1]
+            break
+    return proc, base
+
+
 def run_gui_selftest() -> int:
     from gui.server import APP_VERSION  # noqa: PLC0415
 
@@ -103,6 +172,8 @@ def run_gui_selftest() -> int:
     fake_child = tmp_dir / "fake_child.py"
     fake_child.write_text(FAKE_CHILD, encoding="utf-8")
     instance_file = tmp_dir / "gui.lock"
+    log_path = BASE_DIR / "logs" / f"gui-{time.strftime('%Y%m%d')}.log"
+    log_tail_start = log_path.stat().st_size if log_path.is_file() else 0
 
     user_json = BASE_DIR / "config" / "user.json"
     original_user = user_json.read_bytes() if user_json.is_file() else None
@@ -238,21 +309,159 @@ def run_gui_selftest() -> int:
         check(code == 200 and killed.get("killed"), "POST /api/kill 强制终止")
         check(wait_until(lambda: not pid_alive(pid2), 6.0), "强杀后无残留子进程")
 
-        # 5) 关窗无心跳自动清理
-        request(base, "/api/heartbeat", "POST", {})
+        # 5) 日志噪音过滤：纯函数断言 + /api/logs 与原始 .log 的端到端对照
+        from gui.server import should_push_to_frontend  # noqa: PLC0415
+
+        for sample in (
+            "after convert, x_point: 320",
+            "x: 71, y: 890, width: 720, height: 1280, rotation: 0",
+            "nemu_connect: try 3",
+            "connect not same day, reconnect",
+            "product: MuMuPlayer",
+        ):
+            check(not should_push_to_frontend(sample), "噪音行不推前端", sample)
+        for sample in (
+            "[Minimap] 开始探索",
+            "[Floor] 第 1 层",
+            "[GUI] 已保存 config/user.json",
+            "[PressToFight] 进入战斗",
+        ):
+            check(should_push_to_frontend(sample), "业务行保留", sample)
+
+        code, logs = request(base, "/api/logs?since=0")
+        blob = json.dumps(logs, ensure_ascii=False)
+        check(code == 200 and logs.get("ok"), "/api/logs 返回 ok")
+        check("NOISE_ONLY" not in blob, "/api/logs 不返回噪音行")
+        check("x: 7101, y: 8901" not in blob, "/api/logs 不返回设备坐标噪音行")
+        check("selftest-business-line" in blob, "/api/logs 保留业务行")
+        seqs = [int(line.get("seq") or 0) for line in (logs.get("lines") or [])]
+        check(
+            seqs == sorted(seqs) and len(set(seqs)) == len(seqs),
+            "过滤后 seq 仍单调递增",
+            str(seqs[-5:]),
+        )
+        if log_path.is_file():
+            raw_tail = log_path.read_bytes()[log_tail_start:].decode("utf-8", "replace")
+        else:
+            raw_tail = ""
+        for needle in (
+            "NOISE_ONLY after convert, x_point:",
+            "x: 7101, y: 8901",
+            "NOISE_ONLY nemu_connect",
+            "NOISE_ONLY connect not same day",
+            "NOISE_ONLY product: MuMuPlayer",
+        ):
+            check(needle in raw_tail, "原始日志全量落盘", needle)
+
+        # 6) bot 运行中停掉心跳：后端不得自杀，只有显式 /api/shutdown 才收尾
         code, started3 = request(base, "/api/start", "POST", {"mode": "event_monument_12f"})
         pid3 = int(started3.get("pid") or 0)
-        check(code == 200 and pid3 > 0, "第三次拉起子进程用于关窗测试")
+        check(code == 200 and pid3 > 0, "第三次拉起子进程用于心跳停摆测试", str(started3))
         hb_stop.set()
         time.sleep(0.2)
-        exited = wait_until(lambda: server.poll() is not None, 25.0, interval=0.4)
-        check(exited, "6 秒无心跳后后端自动退出", f"returncode={server.poll()}")
-        check(not pid_alive(pid3), "关窗退出后无残留子进程", f"pid={pid3}")
+        survived = True
+        end = time.time() + 10.0
+        while time.time() < end:
+            if server.poll() is not None:
+                survived = False
+                break
+            try:
+                alive_code, _alive = request(base, "/api/ping", timeout=2.0)
+            except Exception:  # noqa: BLE001
+                alive_code = 0
+            if alive_code != 200:
+                survived = False
+                break
+            time.sleep(0.5)
+        check(survived, "心跳停掉 10 秒内后端仍存活（bot 在跑不误杀）", f"returncode={server.poll()}")
+        check(server.poll() is None, "心跳停摆后后端进程未退出")
+        code, bye = request(base, "/api/shutdown", "POST", {})
+        check(code == 200 and bye.get("ok"), "POST /api/shutdown 显式收尾", str(bye))
+        exited = wait_until(lambda: server.poll() is not None, 15.0, interval=0.4)
+        check(exited, "显式 /api/shutdown 后后端退出", f"returncode={server.poll()}")
+        check(not pid_alive(pid3), "收尾后无残留 bot 子进程", f"pid={pid3}")
+        check(not (BASE_DIR / "STOP.txt").exists(), "收尾后 STOP.txt 已清理")
         check(server.poll() == 0, "后端退出码为 0", str(server.poll()))
+
+        # 7) 浏览器进程消失 -> 后端自动收尾（MAA_GUI_BROWSER_CMD 替身，非 --no-browser）
+        fake_browser = tmp_dir / "fake_browser.py"
+        marker = tmp_dir / "browser-marker.txt"
+        fake_browser.write_text(
+            "import os, sys, time\n"
+            f"marker = {str(marker)!r}\n"
+            "with open(marker, 'w', encoding='utf-8') as fh:\n"
+            "    fh.write(f'PID={os.getpid()}\\n')\n"
+            "    fh.write('ARGS=' + ' '.join(sys.argv[1:]) + '\\n')\n"
+            "time.sleep(300)\n",
+            encoding="utf-8",
+        )
+        browser_cmd = f'"{sys.executable}" "{fake_browser}"'
+        srv2, base2 = launch_server(
+            tmp_dir / "gui-browser.lock",
+            {"MAA_GUI_SELFTEST_CHILD": str(fake_child), "MAA_GUI_BROWSER_CMD": browser_cmd},
+            no_browser=False,
+        )
+        check(bool(base2), "浏览器替身模式后端启动并报告 GUI_URL", f"base={base2!r}")
+        marker_ok = wait_until(lambda: marker.is_file(), 8.0)
+        check(marker_ok, "浏览器替身已启动")
+        marker_text = marker.read_text(encoding="utf-8") if marker.is_file() else ""
+        fake_pid = int(marker_text.split("PID=", 1)[1].splitlines()[0].strip()) if "PID=" in marker_text else 0
+        if base2:
+            check(base2 in marker_text, "浏览器替身收到 GUI_URL 参数", marker_text[:200])
+        if base2 and marker_ok and fake_pid > 0:
+            code, st2 = request(base2, "/api/status")
+            srv_status = st2.get("server") or {}
+            check(code == 200 and srv_status.get("browser") == "fake", "/api/status server.browser == fake", str(srv_status))
+            check(srv_status.get("browser_alive") is True, "/api/status server.browser_alive 为 true", str(srv_status))
+            pid_from_status = int(srv_status.get("browser_pid") or 0)
+            if pid_from_status:
+                fake_pid = pid_from_status
+            check(pid_alive(fake_pid), "浏览器替身进程存活", f"pid={fake_pid}")
+            check(((st2.get("runner") or {}).get("running")) is False, "浏览器替身模式下初始为空闲")
+
+            code, started_b = request(base2, "/api/start", "POST", {"mode": "event_monument_12f"})
+            pid_b = int(started_b.get("pid") or 0)
+            check(code == 200 and pid_b > 0, "浏览器替身模式下可拉起子进程", str(started_b))
+            code, stopped_b = request(base2, "/api/stop", "POST")
+            check(code == 200 and stopped_b.get("exit_code") == 0, "浏览器替身模式下子进程优雅退出", str(stopped_b))
+            check(not pid_alive(pid_b), "浏览器替身模式下无残留 bot 子进程", f"pid={pid_b}")
+
+            # pagehide/sendBeacon 只是提示：按 F5 刷新也会发，绝不能在窗口还活着时收尾
+            code, hint = request(base2, "/api/shutdown?src=unload", "POST", {})
+            check(code == 200 and hint.get("hint") == "unload", "pagehide 提示只记录不收尾", str(hint))
+            time.sleep(1.6)
+            check(srv2.poll() is None, "收到 pagehide 提示后后端仍存活（窗口还在）", f"returncode={srv2.poll()}")
+
+            kill_pid(fake_pid)
+            check(wait_until(lambda: not pid_alive(fake_pid), 5.0), "浏览器替身进程已被终止", f"pid={fake_pid}")
+            # 启动宽限 BROWSER_EXIT_GRACE_SEC=12s（防启动器进程移交误判），留 20s 窗口
+            exited2 = wait_until(lambda: srv2.poll() is not None, 20.0, interval=0.3)
+            check(exited2, "浏览器进程退出后 20 秒内后端自动退出", f"returncode={srv2.poll()}")
+            check(srv2.poll() == 0, "浏览器替身模式后端退出码为 0", str(srv2.poll()))
+            check(not (BASE_DIR / "STOP.txt").exists(), "浏览器替身收尾后 STOP.txt 未残留")
     finally:
         hb_stop_local = locals().get("hb_stop")
         if hb_stop_local is not None:
             hb_stop_local.set()
+        srv2_local = locals().get("srv2")
+        if srv2_local is not None and srv2_local.poll() is None:
+            srv2_local.kill()
+            try:
+                srv2_local.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        fake_pid_local = int(locals().get("fake_pid") or 0)
+        if not fake_pid_local:
+            marker_local = locals().get("marker")
+            try:
+                if marker_local is not None and marker_local.is_file():
+                    marker_text = marker_local.read_text(encoding="utf-8")
+                    if "PID=" in marker_text:
+                        fake_pid_local = int(marker_text.split("PID=", 1)[1].splitlines()[0].strip())
+            except Exception:  # noqa: BLE001
+                fake_pid_local = 0
+        if fake_pid_local and pid_alive(fake_pid_local):
+            kill_pid(fake_pid_local)
         if server.poll() is None:
             server.kill()
             server.wait(timeout=10)
