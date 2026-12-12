@@ -1,7 +1,7 @@
-# MaaAethric 架构说明（v1.0 · 模式 `event_monument_12f`）
+# MaaAethric 架构说明（v1.0.1 · 模式 `event_monument_12f`）
 
 这份文档写给**要改代码、加模式、或打包发布的人**：讲清每个文件管什么、功能落在哪个函数、关键阈值为什么是那个数。
-当前版本 **v1.0**（2026-12-12 基线，git tag `v1.0`），默认模式 `event_monument_12f` = 12 层活动纪念碑（全活动怪）。
+当前版本 **v1.0.1**（2026-12-12 基线，git tag `v1.0.1`），默认模式 `event_monument_12f` = 12 层活动纪念碑（全活动怪）。
 011 已把「玩法模式」从底座里解耦出去：`custom/modes.py` + `config/modes/*.json` + `main.py --mode/--list-modes`，并补齐 `resource/samples/`（单测样本随包）、`config/user.example.json`（用户覆盖层）、`scripts/build_release.py`（绿色便携打包）、`docs/`（本文件）。
 技术上分两层：**MaaFramework 6.0.0 的 Pipeline JSON 负责「认哪个节点、按什么顺序」**，**Python Custom Recognition/Action 负责「看什么、怎么点」**；所有路径经 `BASE_DIR`（= `main.py` 所在目录）相对定位，整目录搬走也能跑。
 
@@ -11,7 +11,7 @@
 
 | 路径 | 职责 | 谁读谁写 | 状态 |
 |---|---|---|---|
-| `main.py` | 唯一入口：解析 CLI、建 MaaFramework 引擎、跑 7 阶段无人值守主循环、12 组离线单测、`--open-once/--clear-once` 受控验收 | R `config.json`+`config/modes/`+`config/user.json`+`resource/`；W `state/`、`logs/` | 已有（011 加 `--mode/--list-modes`） |
+| `main.py` | 唯一入口：解析 CLI、建 MaaFramework 引擎、跑 7 阶段无人值守主循环、13 组离线单测、`--open-once/--clear-once` 受控验收 | R `config.json`+`config/modes/`+`config/user.json`+`resource/`；W `state/`、`logs/` | 已有（011 加 `--mode/--list-modes`） |
 | `start.cmd` | Windows 启动器：`cd` 到自身目录、`PYTHONUTF8=1`、优先包内 `runtime\python.exe` → 回落本机 `.venv`/`python`，把参数原样转给 `main.py`；无参时结束 `pause` | R 无；W 无 | 已有 |
 | `config.json` | 公共底座参数：ADB 端口/路径、战斗（召唤物/技能）、探索（步数与开图熔断）、交互抖动、纪念碑兜底值 | 只读（`load_config()`） | 已有 |
 | `config/modes/event_monument_12f.json` | 模式配置：`mode_id`/`display_name`/`expected_floors=12`/`entry_card=event_lower`/`clear_policy=minimap_green_monsters`/`monument_order`/`four_paths`/`cooldown_seconds`/`drawer_entry` | 只读（`custom/modes.py:load_mode`） | 011 新增 |
@@ -25,7 +25,7 @@
 | `resource/pipeline/overworld.json` | 大地图流程 7 节点：`OpenSingleMonument`→`ClickMonumentFloatingTag`→`SelectEventCardAndLongPress`→`ConfirmEnteredRoomAndLeave`；`EnterDailyActivitySlot`→`OpenDailyActivityModal`→`ClickDailyGreenContinue` | 框架读 | 已有 |
 | `resource/pipeline/floor.json` | 层内总控 13 节点：`ClearActiveMonument` 扇出到 12 个 `Handle*`（通关/阵亡/胜利/重随/战斗/长按确认/房间完成/选箱/头目确认/第 1 层选路/第 12 层头目/普通层探索） | 框架读 | 已有 |
 | `resource/pipeline/unit_tests.json` | 单测专用 15 节点（`TestCombatSingleStep`、`TestPressToFightConfirm`、`TestSelectEventCard`、`TestEntryRoomAnyFloor` …） | 框架读（仅 `--test-*`） | 已有 |
-| `resource/image/` | 25 个 720p 模板：世界地图 4 碑 + 1× 备份 + 方向键 4 + 关闭 X / 离开 / 小地图玩家 / 确认框 / 旅行至此 / 继续旅程等 | R（`hub.templates_dir`） | 已有 |
+| `resource/image/` | 19 个 720p 模板：世界地图 4 碑 + 1× 备份 + 方向键 4 + 关闭 X / 离开 / 小地图玩家 / 确认框 / 旅行至此 / 继续旅程等 | R（`hub.templates_dir`） | 已有 |
 | `resource/model/ocr/` | 本地离线 OCR：`det.onnx`(4.7 MB) + `rec.onnx`(10.8 MB) + `keys.txt`，`resource.post_bundle` 时装载 | 框架读 | 已有 |
 | `resource/samples/` | 单测用 720p 实机截图，发布包自带；`main.py:SAMPLE_DIRS` 按「samples → logs/smoke → F: 原截图目录」顺序回落 | R 只读 | 011 新增（37 张，发布包自带；仍保留后两级回落） |
 | `state/` | 运行期持久化（`monument_timers.json`、`round_state.json`），中断重启靠它续打 | R/W（`StateManager`） | 运行时自动创建（**release 包不含**） |
@@ -167,3 +167,15 @@
 | 单座 1→12 层完整通关 | 15.3 / 18.2 分钟（含进碑） | `logs/smoke/009/report_009.md` |
 | 单测 | `start.cmd --test-all` → 12 组、EXIT=0 | `logs/smoke/010/testall_final.log` |
 | 已知硬阻塞 | 角色血量见底时会一直打一直死（脚本不自动喝药） | `logs/smoke/010/hp_check.png` |
+
+## 九、012 体检修复（v1.0.1）
+
+| 修复 | 位置 | 要点 |
+|---|---|---|
+| 零进展轮次判定 | `main.py:classify_empty_round` | 必须「四碑全在冷却」才算正常等待；任一碑就绪却打不出去要计入空转，否则 0 间隔满速空转 |
+| 中文路径安全 IO | `custom/vision_utils.py:imread_utf8 / imwrite_utf8` | 全项目禁止直接 `cv2.imread/imwrite`（中文路径静默返回 None），统一走这两个封装 |
+| 模式合并优先级 | `custom/modes.py:apply_mode` | 顺序 `config.json → config/modes/<id>.json → config/user.json`，模式值**覆盖**而非 setdefault；`user.json` 可切 `mode_id` |
+| 层数双向校验 | `custom/maa_custom.py:is_wrong_monument_mode` | `tot != expected`（层数未知放行），防止 13 层模式误进 12 层拦不住 |
+| 同名函数去重 | `custom/maa_custom.py:has_leave_room_button` | 历史上两份定义后者覆盖前者，合并为一个带 `threshold=0.72` 的版本 |
+| 机器路径清理 | `config.json` / `main.py:resolve_adb_tools` | adb 路径默认留空走自动探测，本机路径写进不进包的 `config/user.json` |
+| 打包与落盘加固 | `scripts/build_release.py` / `custom/state_manager.py` | zip 带顶层目录、校验 `runtime/python3*.dll`、状态 JSON 用 `.tmp` + `os.replace()` 原子写 |

@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,6 +74,8 @@ from custom.vision_utils import (
     ensure_720p,
     extract_minimap_platform_graph,
     has_leave_confirm,
+    imread_utf8,
+    imwrite_utf8,
     is_minimap_open,
     MINIMAP_PLAYER_MIN_SCORE,
     parse_minimap_navigation,
@@ -91,9 +94,7 @@ BASE_DIR = PROJECT_ROOT
 SAMPLE_DIRS = (
     BASE_DIR / "resource" / "samples",
     BASE_DIR / "logs" / "smoke",
-    Path(r"F:\UserData\Pictures\Screenshots"),
 )
-DEFAULT_SCREENSHOTS_DIR = Path(r"F:\UserData\Pictures\Screenshots")
 
 
 def sample_path(name: str) -> Path:
@@ -115,6 +116,17 @@ def sample_path_opt(name: str) -> Optional[Path]:
         if p.is_file():
             return p
     return None
+
+
+def classify_empty_round(cooldowns: dict[str, float]) -> str:
+    """零进展轮次判定：'wait'=全部碑都在冷却（正常等）；'stall'=有碑就绪却打不出去（计入空转）。
+
+    必须用 all()：只要还有一座就绪，Phase 7 就会 0 秒开新一轮；这时若按「正常等待」把
+    empty_round_streak 清零，护栏永远不会触发，整夜满速空转刷屏。
+    """
+    if cooldowns and all(rem > 0.0 for rem in cooldowns.values()):
+        return "wait"
+    return "stall"
 
 
 class GracefulStopRequested(Exception):
@@ -332,7 +344,7 @@ def recover_to_clean_overworld(tasker: Tasker, ctrl: Any, hub: RuntimeHub, max_t
         )
         return "in_level"
     abort_shot = PROJECT_ROOT / "logs" / "smoke" / "guardrail_abort.png"
-    cv2.imwrite(str(abort_shot), img_end)
+    imwrite_utf8(abort_shot, img_end)
     print(
         f"[Guardrail 停机保护] 连续 {max_tries} 次未能退回预期大地图界面 "
         f"(当前={info_end['screen']}:{info_end['sub_state']}, OCR={info_end['texts'][:10]})！"
@@ -344,18 +356,48 @@ def recover_to_clean_overworld(tasker: Tasker, ctrl: Any, hub: RuntimeHub, max_t
 # ==================== MuMu 12 / ADB 端口自动探测 ====================
 
 
+def resolve_adb_tools(adb_cfg: dict[str, Any]) -> tuple[str, str]:
+    """定位 adb.exe 与 MuMuManager.exe：配置优先，其次 MaaFramework 探测、MuMu 常见安装位置、PATH。
+
+    发布包里 config.json 的两个路径默认留空（不写死某台机器的 F:\\ 路径），靠这里自动找；
+    本机特殊路径请写进不进包的 `config/user.json`。
+    """
+    adb_path = str(adb_cfg.get("adb_path", "") or "")
+    mumu_mgr = str(adb_cfg.get("mumu_manager_path", "") or "")
+
+    if mumu_mgr and not Path(mumu_mgr).exists():
+        mumu_mgr = ""
+    if not mumu_mgr and adb_path:
+        sibling = Path(adb_path).resolve().parent / "MuMuManager.exe"
+        if sibling.is_file():
+            mumu_mgr = str(sibling)
+
+    if not adb_path or not Path(adb_path).exists():
+        try:
+            devs = Toolkit.find_adb_devices()
+        except Exception:  # noqa: BLE001
+            devs = []
+        if devs:
+            adb_path = str(devs[0].adb_path)
+
+    if not adb_path or not Path(adb_path).exists():
+        if mumu_mgr:
+            candidate = Path(mumu_mgr).resolve().parent / "adb.exe"
+            if candidate.is_file():
+                adb_path = str(candidate)
+
+    if not adb_path or not Path(adb_path).exists():
+        found = shutil.which("adb")
+        adb_path = found or "adb"
+    return adb_path, mumu_mgr
+
+
 def detect_adb_endpoint(config: dict[str, Any]) -> tuple[str, str]:
     """自动探测 MuMu 12 ADB 路径与连接地址（优先尝试 MuMuManager.exe 与 127.0.0.1:16384）。"""
     adb_cfg = config.get("adb", {})
-    adb_path = str(adb_cfg.get("adb_path", "adb"))
-    mumu_mgr = str(adb_cfg.get("mumu_manager_path", ""))
+    adb_path, mumu_mgr = resolve_adb_tools(adb_cfg)
     configured_addr = str(adb_cfg.get("address", "127.0.0.1:16384"))
     auto_detect = bool(adb_cfg.get("auto_detect", True))
-
-    if not Path(adb_path).exists():
-        devs = Toolkit.find_adb_devices()
-        if devs:
-            adb_path = str(devs[0].adb_path)
 
     if not auto_detect:
         return adb_path, configured_addr
@@ -520,7 +562,7 @@ def run_test_combat(config: dict[str, Any]) -> bool:
     img_2s = img_3s.copy()
     bx, by, bw, bh = s3["summon_boxes"][-1]
     img_2s[by - 4 : by + bh + 4, max(0, bx - 6) : min(720, bx + bw + 6)] = (30, 30, 35)
-    cv2.imwrite(str(PROJECT_ROOT / "logs" / "smoke" / "ut_combat_2summons.png"), img_2s)
+    imwrite_utf8(PROJECT_ROOT / "logs" / "smoke" / "ut_combat_2summons.png", img_2s)
 
     s2 = count_left_summon_bars(img_2s)
     print(f"  [3] 2召唤物开局检测: summon_count={s2['summon_count']}, player_detected={s2['player_detected']}")
@@ -1204,8 +1246,7 @@ def run_test_platform_graph(config: dict[str, Any]) -> bool:
     )
 
     # [3] 真实小地图 08_floor3_one_monster_left.png（索尔 房间 3，7 块石台，玩家在 P6，最后 1 只绿边怪在 P4）
-    outbox_f3 = Path(r"G:\我的云端硬盘\DSH_Bridge\outbox\screenshots_hoa_nav_002\08_floor3_one_monster_left.png")
-    sample_f3 = outbox_f3 if outbox_f3.exists() else sample_path("sample_floor3_one_monster_left.png")
+    sample_f3 = sample_path("sample_floor3_one_monster_left.png")
     img_f3 = ensure_720p(read_image_unicode(sample_f3))
     nav_f3 = parse_minimap_navigation(img_f3, hub.templates_dir)
     assert nav_f3["platform_count"] == 7, f"房间3石台数应为 7，实际 {nav_f3['platform_count']}"
@@ -1575,7 +1616,7 @@ def run_test_004(config: dict[str, Any]) -> bool:
         base = np.zeros((400, 500, 3), np.uint8)
         base[:, :] = (24, 40, 60)
         tpl = MONUMENT_MAP_META["索尔纪念碑"]["template"]
-        tpl_img = cv2.imread(str(PROJECT_ROOT / "resource" / "image" / tpl), cv2.IMREAD_COLOR)
+        tpl_img = imread_utf8(PROJECT_ROOT / "resource" / "image" / tpl)
         assert tpl_img is not None, tpl
         paste = cv2.resize(
             tpl_img,
@@ -2105,6 +2146,91 @@ def run_test_010(config: dict[str, Any]) -> bool:
     return True
 
 
+def run_test_012(config: dict[str, Any]) -> bool:
+    """[TEST-012] 体检修复回归：空转判定 / 中文路径 IO / 模式合并优先级 / 层数双向校验 / 去重函数。"""
+    print("\n========== [TEST-012] 体检修复回归 ==========")
+    import inspect
+
+    from custom import maa_custom as mc
+    from custom.modes import apply_mode, load_mode
+    from custom.vision_utils import imread_utf8, imwrite_utf8
+
+    # [1] 零进展轮次判定：必须 all() 才算正常等待，否则「1 座冷却 + 1 座就绪但打不出去」会 0 间隔无限空转
+    assert classify_empty_round({"瓦肯": 100.0, "索尔": 200.0}) == "wait"
+    assert classify_empty_round({"瓦肯": 100.0, "索尔": 0.0}) == "stall", "有碑就绪却零进展必须计入空转"
+    assert classify_empty_round({"瓦肯": 0.0}) == "stall"
+    assert classify_empty_round({}) == "stall", "空字典不能当正常等待"
+    print("  [1] 空转判定：全部冷却=wait / 任一就绪=stall [PASS]")
+
+    # [2] 中文/Unicode 路径读写 + 真实模板匹配（便携包解压到中文目录的保命项）
+    with tempfile.TemporaryDirectory() as tmpdir:
+        zh_dir = Path(tmpdir) / "以太纪元测试" / "MaaAethric_v1.0.1_win64" / "资源 图片"
+        zh_dir.mkdir(parents=True)
+        img = imread_utf8(sample_path("sample_minimap_floor11.png"))
+        assert img is not None, "imread_utf8 读不到样本"
+        out_path = zh_dir / "中文 截图.png"
+        assert imwrite_utf8(out_path, img) is True, "imwrite_utf8 写中文路径失败"
+        back = imread_utf8(out_path)
+        assert back is not None and back.shape == img.shape, "中文路径往返后图像不一致"
+
+        tpl = imread_utf8(PROJECT_ROOT / "resource" / "image" / "minimap_player.png")
+        assert tpl is not None, "模板读取失败"
+        zh_tpl = zh_dir / "玩家 模板.png"
+        assert imwrite_utf8(zh_tpl, tpl) is True
+        tpl2 = imread_utf8(zh_tpl)
+        assert tpl2 is not None and tpl2.shape == tpl.shape
+        canvas = np.zeros((300, 300, 3), dtype=np.uint8)
+        canvas[100 : 100 + tpl.shape[0], 100 : 100 + tpl.shape[1]] = tpl
+        assert imwrite_utf8(zh_dir / "画布.png", canvas) is True
+        cv_zh = imread_utf8(zh_dir / "画布.png")
+        _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(cv_zh, tpl2, cv2.TM_CCOEFF_NORMED))
+        assert score > 0.99 and loc == (100, 100), (score, loc)
+    print("  [2] 中文路径：imread_utf8/imwrite_utf8 往返一致，模板匹配 score>0.99 [PASS]")
+
+    # [3] 模式合并优先级：模式值必须压过 config.json；user.json 能切 mode_id
+    mode = load_mode(BASE_DIR)
+    merged = apply_mode(
+        {"monument": {"monument_order": ["旧配置碑"], "four_paths": ["旧路"]}, "mode_id": mode["mode_id"]},
+        BASE_DIR,
+    )
+    assert merged["monument"]["monument_order"] == mode["monument_order"], "模式必须覆盖 config.json"
+    assert merged["monument"]["four_paths"] == mode["four_paths"]
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "config" / "modes").mkdir(parents=True)
+        alt = dict(mode)
+        alt["mode_id"] = "m_alt"
+        alt["expected_floors"] = 11
+        (root / "config" / "modes" / "m_alt.json").write_text(
+            json.dumps(alt, ensure_ascii=False), encoding="utf-8"
+        )
+        (root / "config" / "user.json").write_text(
+            json.dumps({"mode_id": "m_alt"}, ensure_ascii=False), encoding="utf-8"
+        )
+        switched = apply_mode({"monument": {"four_paths": ["旧路"]}}, root)
+        assert switched["mode_id"] == "m_alt" and switched["mode"]["expected_floors"] == 11
+        assert switched["monument"]["four_paths"] == alt["four_paths"], "切换模式后四路也必须跟着换"
+    print("  [3] 模式合并：模式压过 config.json；user.json 的 mode_id 可切模式 [PASS]")
+
+    # [4] 层数双向校验
+    assert mc.is_wrong_monument_mode(12, 12) is False
+    assert mc.is_wrong_monument_mode(13, 12) is True
+    assert mc.is_wrong_monument_mode(12, 13) is True, "13 层模式误进 12 层也必须拦住"
+    assert mc.is_wrong_monument_mode(0, 12) is False, "层数读不出来时不得误杀"
+    assert mc.is_wrong_monument_mode(None, 12) is False
+    print("  [4] 层数校验双向成立，层数未知放行 [PASS]")
+
+    # [5] has_leave_room_button 只允许一个定义，且带可选 threshold（默认 0.72 与历史行为一致）
+    src = Path(mc.__file__).read_text(encoding="utf-8")
+    assert src.count("def has_leave_room_button(") == 1, "同名函数重复定义会静默覆盖"
+    sig = inspect.signature(mc.has_leave_room_button)
+    assert "threshold" in sig.parameters and sig.parameters["threshold"].default == 0.72
+    print("  [5] has_leave_room_button 单一定义，threshold 可传、默认 0.72 [PASS]")
+
+    print("========== [TEST-012] 全部断言通过！ ==========\n")
+    return True
+
+
 def run_probe_live(config: dict[str, Any]) -> bool:
     """实机连接 MuMu 12 探测：打印 ADB 端口、分辨率、开机画面自检分类、实时截屏 OCR 与状态摘要。"""
     print("\n========== [PROBE LIVE] MuMu 12 实机连接与画面自检 ==========")
@@ -2112,7 +2238,7 @@ def run_probe_live(config: dict[str, Any]) -> bool:
     img, info = inspect_live_screen(tasker, ctrl, hub)
     raw_res = ctrl.resolution
     out_file = PROJECT_ROOT / "logs" / "smoke" / "probe_live_720p.png"
-    cv2.imwrite(str(out_file), img)
+    imwrite_utf8(out_file, img)
 
     print(f"  设备原始分辨率: {raw_res[0]}x{raw_res[1]}")
     print(f"  MaaFramework 720p 标准帧尺寸: {img.shape[1]}x{img.shape[0]}")
@@ -2161,7 +2287,7 @@ def run_open_once_controlled(config: dict[str, Any], target_monument: str) -> in
         ok, _ = run_task_interruptible(tasker, hub, "ClearActiveMonument", one_step_override)
         after_img, after_info = inspect_live_screen(tasker, ctrl, hub)
         out_p = PROJECT_ROOT / "logs" / "smoke" / "controlled_resume_verify.png"
-        cv2.imwrite(str(out_p), after_img)
+        imwrite_utf8(out_p, after_img)
         print(f"[Controlled Verify] 断点接管单步结果: ok={ok}, 接管后画面={after_info['screen']}:{after_info['sub_state']}, 截图={out_p}")
         return 0 if ok else 1
 
@@ -2480,10 +2606,10 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
                     # 断点续打也必须是活动模式：13 层是普通纪念碑（大纪念碑·默认模式），
                     # 在里面清完既耗掉整个窗口、又会被 11/13 的标题字形误读拖死（008 实测空转 2 小时）
                     cur_floor = cur_info.get("floor") or (0, 0)
-                    if cur_floor[1] and cur_floor[1] > hub.expected_floors:
+                    if is_wrong_monument_mode(cur_floor[1], hub.expected_floors):
                         print(
                             f"[Phase 2-6][ModeCheck] 当前在 {cur_floor[1]} 层普通纪念碑内"
-                            f"（活动模式应为 {hub.expected_floors} 层），立即退塔并记为失败，换下一座。"
+                            f"（本模式应为 {hub.expected_floors} 层），立即退塔并记为失败，换下一座。"
                         )
                         if cur_m:
                             hub.state.mark_monument_failed(cur_m)
@@ -2544,11 +2670,11 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
                 entered_slots_this_round += 1
                 _, slot_info = inspect_live_screen(tasker, ctrl, hub)
                 slot_floor = slot_info.get("floor") or (0, 0)
-                if slot_floor[1] and slot_floor[1] > hub.expected_floors:
+                if is_wrong_monument_mode(slot_floor[1], hub.expected_floors):
                     slot_m = hub.state.round_state.get("current_monument")
                     print(
                         f"[Phase 2-6][ModeCheck] 日常槽位进成了 {slot_floor[1]} 层普通纪念碑"
-                        f"（活动模式应为 {hub.expected_floors} 层），立即退塔并记为失败，换下一座。"
+                        f"（本模式应为 {hub.expected_floors} 层），立即退塔并记为失败，换下一座。"
                     )
                     if slot_m:
                         hub.state.mark_monument_failed(slot_m)
@@ -2569,19 +2695,21 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
             or total_opened_recorded > opened_before
         )
         if not made_progress:
-            # 四碑都在冷却 ≠ 空转：这是「等 1 小时再打」的正常状态，必须交给 Phase 7 等着，
-            # 否则一启动就 3 轮退避后自杀（010 run8 实测 100s 就被防空转护栏停掉）。
+            # 只有「全部四座都在冷却」才算正常等待（交给 Phase 7 睡到最早到期）。
+            # 用 any() 会漏掉致命组合：一座在冷却 + 另一座就绪却一直开不进去（落败/13 层残留）时，
+            # 计数被反复清零，而 Phase 7 又因为「有碑就绪」0 秒 break，整夜满速空转。
             waiting_cds = hub.state.get_all_cooldowns()
-            if any(rem > 0.0 for rem in waiting_cds.values()):
+            if classify_empty_round(waiting_cds) == "wait":
                 print(
-                    f"\n[Guardrail] 本轮无碑可开，但仍有碑在冷却中 → 不算空转，转 Phase 7 等最早到期。"
+                    f"\n[Guardrail] 本轮无碑可开，且四碑全部在冷却中 → 不算空转，转 Phase 7 等最早到期。"
                     f" {hub.state.format_cooldown_line()}"
                 )
                 empty_round_streak = 0
             else:
                 empty_round_streak += 1
                 print(
-                    f"\n[Guardrail 防空转警告] 本轮开启 0 座纪念碑且进入 0 个日常槽位 "
+                    f"\n[Guardrail 防空转警告] 本轮开启 0 座纪念碑、进入 0 个日常槽位，"
+                    f"但仍有碑就绪却打不出去 "
                     f"(连续无进展轮次: {empty_round_streak}/3)！"
                 )
                 if empty_round_streak >= 3:
@@ -2645,6 +2773,11 @@ def main() -> int:
         "--test-004",
         action="store_true",
         help="运行世界地图偏移/默认关闭召唤物检测/纪念类黑名单/石台连清队列/点击抖动边界测试",
+    )
+    parser.add_argument(
+        "--test-012",
+        action="store_true",
+        help="运行体检修复回归（空转判定 / 中文路径 IO / 模式合并优先级 / 层数双向校验 / 去重函数）",
     )
     parser.add_argument("--test-all", action="store_true", help="依次运行全部单模块单元测试")
     parser.add_argument("--probe-live", action="store_true", help="连接实机 MuMu 12 探测分辨率与实时画面自检")
@@ -2744,6 +2877,9 @@ def main() -> int:
         ran_any_test = True
     if args.test_010 or args.test_all:
         run_test_010(config)
+        ran_any_test = True
+    if args.test_012 or args.test_all:
+        run_test_012(config)
         ran_any_test = True
     if args.probe_live:
         run_probe_live(config)

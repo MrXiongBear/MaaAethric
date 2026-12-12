@@ -1,5 +1,23 @@
 # CHANGELOG
 
+## v1.0.1 — 2026-12-12
+
+封板前的体检修复，7 处全部有单测覆盖（新增 `--test-012`），不改已实机验证过的探索/战斗逻辑。
+
+### 修复
+- **零进展轮次判定用错**（`main.py`）：原来只要「有一座碑在冷却」就把空转计数清零，而 Phase 7 又是「有一座就绪就立刻开新一轮」——一旦出现「A 在冷却 + B 就绪却一直开不进去（落败 / 13 层残留）」，就会 0 间隔无限空转、3 轮停机护栏永远不触发。改为「四碑全部在冷却」才算正常等待（`classify_empty_round`）。
+- **中文路径下模板全部失效**：`cv2.imread` / `cv2.imwrite` 遇到中文路径会静默返回 `None`，便携包解压到 `桌面`、`下载`、`D:\游戏\...` 时模板匹配会全军覆没。新增 `imread_utf8` / `imwrite_utf8`，替换全项目 24 处直接调用。
+- **模式配置压不过 config.json**（`custom/modes.py`）：`monument_order` / `four_paths` / `cooldown_seconds` 原来用 `setdefault` 合并，新模式 JSON 永远被老配置压住；改为模式值覆盖，并允许 `config/user.json` 的 `mode_id` 切换模式。
+- **层数校验单向**：`is_wrong_monument_mode` 原为 `tot > expected`，13 层模式误进 12 层拦不住；改为 `tot != expected`（层数读不出来时放行）。
+- **同名函数重复定义**：`has_leave_room_button` 有两份实现，后者静默覆盖前者且丢掉 `threshold` 参数；合并为唯一版本（默认 0.72，与历史行为一致）。
+
+### 变更
+- `config.json` 的 `adb.adb_path` / `mumu_manager_path` 默认留空，改由 `resolve_adb_tools()` 自动探测（MaaFramework 设备探测 → MuMuManager 同目录 adb → PATH）；本机特殊路径写进不进包的 `config/user.json`（已加进 `.gitignore`）。
+- `state/monument_timers.json`、`state/round_state.json` 改 `.tmp` + `os.replace()` 原子写盘，避免断电留下半截 JSON 丢整轮进度。
+- 发布 zip 增加顶层目录 `MaaAethric_v1.0.1_win64/`；打包时校验 `runtime/python3*.dll` 存在。
+- 清理 `resource/image/` 里 6 张零引用模板（`map_icon_ezra` / `map_portal` / `orig_1x_map_*` 4 张）；`dpad_*.png` 虽无字面引用但被 `f"dpad_{direction}.png"` 动态加载，**保留**（现 19 张模板）。
+- `start.cmd` 注释改为纯 ASCII（此前经 ASCII 转换后中文变成 `????`）。
+
 ## v1.0 — 2026-12-12
 
 首个可安心挂机的稳定版。相对早期 0.x 脚本，主要变化：

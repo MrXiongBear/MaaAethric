@@ -1,8 +1,8 @@
 {
   "mode_id": "event_monument_12f",
   "adb": {
-    "adb_path": "F:\\CotCWork\\01_tools\\MuMuPlayer\\nx_main\\adb.exe",
-    "mumu_manager_path": "F:\\CotCWork\\01_tools\\MuMuPlayer\\nx_main\\MuMuManager.exe",
+    "adb_path": "",
+    "mumu_manager_path": "",
     "address": "127.0.0.1:16384",
     "auto_detect": true,
     "use_mumu_extras": true,

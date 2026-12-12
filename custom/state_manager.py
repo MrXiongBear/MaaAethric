@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -45,10 +46,16 @@ def load_json_utf8(path: Path, default: dict[str, Any]) -> dict[str, Any]:
 
 
 def save_json_utf8_nobom(path: Path, data: dict[str, Any]) -> None:
-    """严格以 UTF-8 无 BOM 编码保存 JSON 文件。"""
+    """严格以 UTF-8 无 BOM 编码保存 JSON 文件（临时文件 + 原子替换）。
+
+    直接覆盖写在中途断电/被杀进程时会留下半截 JSON，下次启动读不回来会丢整轮进度；
+    先写 `.tmp` 再 `os.replace()`，任何时刻磁盘上要么是旧的完整文件，要么是新的完整文件。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     content = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    path.write_bytes(content.encode("utf-8"))
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(content.encode("utf-8"))
+    os.replace(tmp, path)
 
 
 class StateManager:

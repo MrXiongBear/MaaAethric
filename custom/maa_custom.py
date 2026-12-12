@@ -37,6 +37,8 @@ from .vision_utils import (
     detect_selected_chest_slot,
     ensure_720p,
     has_leave_confirm,
+    imread_utf8,
+    imwrite_utf8,
     is_minimap_open,
     parse_minimap_navigation,
     parse_room_floor,
@@ -696,7 +698,7 @@ def _match_close_x_detail(
 ) -> tuple[Optional[tuple[int, int]], float]:
     """使用圆钮内部核心区 (剔除外围四角地形/雪地背景透色影响) 匹配底部圆形 X 关闭按钮。"""
     img = ensure_720p(image)
-    tpl_x = cv2.imread(str(templates_dir / "btn_close_x.png"), cv2.IMREAD_COLOR)
+    tpl_x = imread_utf8(templates_dir / "btn_close_x.png")
     if tpl_x is None:
         return None, 0.0
 
@@ -730,10 +732,12 @@ def find_close_x_button(image: np.ndarray, templates_dir: Path) -> Optional[tupl
     return pt
 
 
-def has_leave_room_button(image: np.ndarray, templates_dir: Path, threshold: float = 0.75) -> bool:
+def has_leave_room_button(
+    image: np.ndarray, templates_dir: Path | str, threshold: float = 0.72
+) -> bool:
     """检测左上角纪念碑关卡专属「离开」圆钮是否存在（用于确认确实已进入关卡内部）。"""
     img = ensure_720p(image)
-    tpl = cv2.imread(str(templates_dir / "btn_leave_room.png"), cv2.IMREAD_COLOR)
+    tpl = imread_utf8(Path(templates_dir) / "btn_leave_room.png")
     if tpl is None:
         return False
     _, v, _, _ = cv2.minMaxLoc(cv2.matchTemplate(img[95:210, 5:110], tpl, cv2.TM_CCOEFF_NORMED))
@@ -745,7 +749,7 @@ def find_map_locate_button(
 ) -> tuple[Optional[tuple[int, int]], float]:
     """检测世界地图右下专属「◇」定位圆钮 (559, 1197 附近)，使用圆内无外角模板免疫背景透色。"""
     img = ensure_720p(image)
-    tpl_loc = cv2.imread(str(templates_dir / "btn_map_locate.png"), cv2.IMREAD_COLOR)
+    tpl_loc = imread_utf8(templates_dir / "btn_map_locate.png")
     if tpl_loc is None:
         return None, 0.0
     x0, y0 = 495, 1125
@@ -799,7 +803,7 @@ def detect_world_map_ui(
     loc_pt, loc_score = find_map_locate_button(img, templates_dir)
 
     travel_score = 0.0
-    tpl_travel = cv2.imread(str(templates_dir / "btn_travel_here.png"), cv2.IMREAD_COLOR)
+    tpl_travel = imread_utf8(templates_dir / "btn_travel_here.png")
     if tpl_travel is not None:
         _, tv, _, _ = cv2.minMaxLoc(
             cv2.matchTemplate(img[880:1140, 140:580], tpl_travel, cv2.TM_CCOEFF_NORMED)
@@ -840,14 +844,14 @@ def is_clean_overworld_image(image: np.ndarray, templates_dir: Path) -> bool:
     if find_close_x_button(img, templates_dir) is not None:
         return False
     # 2. 左上角不得存在纪念碑房间内的「离开」按钮
-    tpl_leave = cv2.imread(str(templates_dir / "btn_leave_room.png"), cv2.IMREAD_COLOR)
+    tpl_leave = imread_utf8(templates_dir / "btn_leave_room.png")
     if tpl_leave is not None:
         roi_lv = img[95:210, 5:110]
         _, lv_v, _, _ = cv2.minMaxLoc(cv2.matchTemplate(roi_lv, tpl_leave, cv2.TM_CCOEFF_NORMED))
         if lv_v >= 0.75:
             return False
     # 3. 右下角必须存在大地图「地图」圆钮
-    tpl_map = cv2.imread(str(templates_dir / "btn_world_map.png"), cv2.IMREAD_COLOR)
+    tpl_map = imread_utf8(templates_dir / "btn_world_map.png")
     if tpl_map is not None:
         roi_mp = img[1110:1265, 575:715]
         _, mp_v, _, _ = cv2.minMaxLoc(cv2.matchTemplate(roi_mp, tpl_map, cv2.TM_CCOEFF_NORMED))
@@ -959,12 +963,18 @@ CARD_SELECT_RETRY_OFFSET_PX: int = 90
 
 
 def is_wrong_monument_mode(total_floors: int, expected_floors: int = EVENT_MONUMENT_FLOORS) -> bool:
-    """进图后判定是否误入了普通纪念碑（层数多于当前模式约定的层数，默认 12 层）。"""
+    """进图后判定层数与当前模式是否相符（不等于 expected_floors 即判为进错模式）。
+
+    双向校验：只用 `>` 在「13 层模式误进 12 层活动碑」时拦不住；层数读不出来（<=0）时放行，
+    避免 OCR 抖动把正常进图误杀。
+    """
     try:
         tot = int(total_floors)
     except (TypeError, ValueError):
         return False
-    return tot > int(expected_floors)
+    if tot <= 0:
+        return False
+    return tot != int(expected_floors)
 
 
 def apply_monotonic_floor_guard(cur_f: int, tot_f: int, known_floor: int) -> tuple[int, bool]:
@@ -1123,8 +1133,8 @@ def classify_screen_state(
         return {"screen": "monument_room", "sub_state": "minimap_open", "floor": None, "texts": texts}
 
     # 左上角离开按钮 + 右下纪念碑小地图按钮模板兜底
-    tpl_leave = cv2.imread(str(templates_dir / "btn_leave_room.png"), cv2.IMREAD_COLOR)
-    tpl_mm = cv2.imread(str(templates_dir / "btn_minimap.png"), cv2.IMREAD_COLOR)
+    tpl_leave = imread_utf8(templates_dir / "btn_leave_room.png")
+    tpl_mm = imread_utf8(templates_dir / "btn_minimap.png")
     if tpl_leave is not None and tpl_mm is not None:
         _, lv_v, _, _ = cv2.minMaxLoc(cv2.matchTemplate(img[95:210, 5:110], tpl_leave, cv2.TM_CCOEFF_NORMED))
         _, mm_v, _, _ = cv2.minMaxLoc(cv2.matchTemplate(img[995:1140, 345:485], tpl_mm, cv2.TM_CCOEFF_NORMED))
@@ -1185,7 +1195,7 @@ def is_active_combat_command_panel(
     """
     img = ensure_720p(image)
     if templates_dir is not None:
-        tpl_leave = cv2.imread(str(templates_dir / "btn_leave_room.png"), cv2.IMREAD_COLOR)
+        tpl_leave = imread_utf8(templates_dir / "btn_leave_room.png")
         if tpl_leave is not None:
             _, lv_v, _, _ = cv2.minMaxLoc(
                 cv2.matchTemplate(img[95:210, 5:110], tpl_leave, cv2.TM_CCOEFF_NORMED)
@@ -1682,18 +1692,6 @@ def is_monster_tag_text(text: str, pickup_ground_chest: bool = False) -> bool:
     return len(meaningful) >= 2
 
 
-def has_leave_room_button(image: np.ndarray, templates_dir: Path | str) -> bool:
-    """左上角是否仍有纪念碑房间的「离开」按钮。"""
-    img = ensure_720p(image)
-    tpl = cv2.imread(str(Path(templates_dir) / "btn_leave_room.png"), cv2.IMREAD_COLOR)
-    if tpl is None:
-        return False
-    _, score, _, _ = cv2.minMaxLoc(
-        cv2.matchTemplate(img[95:210, 5:110], tpl, cv2.TM_CCOEFF_NORMED)
-    )
-    return score >= 0.72
-
-
 def exit_monument_room(ctrl: Controller, hub: RuntimeHub, max_tries: int = 3) -> bool:
     """点左上「离开」+ 二次确认，直到真正离开纪念碑房间（阵亡兜底，杜绝卡在关卡内无限重进同一座碑）。"""
     for attempt in range(1, max_tries + 1):
@@ -2151,9 +2149,7 @@ class TravelToMonumentAct(CustomAction):
                 for other_name, other_meta in MONUMENT_MAP_META.items():
                     if other_name == monument_name:
                         continue
-                    other_tpl = cv2.imread(
-                        str(self.hub.templates_dir / other_meta["template"]), cv2.IMREAD_COLOR
-                    )
+                    other_tpl = imread_utf8(self.hub.templates_dir / other_meta["template"])
                     if other_tpl is None or other_tpl.shape[0] > img.shape[0] or other_tpl.shape[1] > img.shape[1]:
                         continue
                     _mn, ov, _mnl, _ol = cv2.minMaxLoc(
@@ -2422,8 +2418,8 @@ class TravelToMonumentAct(CustomAction):
             return False
 
         tpl_path = self.hub.templates_dir / meta["template"]
-        tpl = cv2.imread(str(tpl_path), cv2.IMREAD_COLOR)
-        tpl_btn = cv2.imread(str(self.hub.templates_dir / "btn_travel_here.png"), cv2.IMREAD_COLOR)
+        tpl = imread_utf8(tpl_path)
+        tpl_btn = imread_utf8(self.hub.templates_dir / "btn_travel_here.png")
         pin_launched = False
         pin_fail_reason = (
             f"世界地图拖拽 30 次、多尺度 {MAP_MATCH_SCALES} 均未匹配到纪念碑图标"
@@ -2550,9 +2546,7 @@ class TravelToMonumentAct(CustomAction):
             return self._fail_travel(monument_name, "pin_not_launched", pin_fail_reason, last_map_img)
 
         # 在大地图画面上等待自动寻路停稳（使用四角地形中位数变化率，免疫纪念碑拱门粒子动画）
-        tpl_resume = cv2.imread(
-            str(self.hub.templates_dir / "btn_resume_journey.png"), cv2.IMREAD_COLOR
-        )
+        tpl_resume = imread_utf8(self.hub.templates_dir / "btn_resume_journey.png")
         prev_frame: Optional[np.ndarray] = None
         still_cnt = 0
         resumed_times = 0
@@ -2806,7 +2800,7 @@ class SelectEventCardAndOpenAct(CustomAction):
             img = ensure_720p(ctrl.post_screencap().wait().get())
             smoke_dir = self.hub.project_root / "logs" / "smoke"
             smoke_dir.mkdir(parents=True, exist_ok=True)
-            cv2.imwrite(str(smoke_dir / "live_modal_card_selected.png"), img)
+            imwrite_utf8(smoke_dir / "live_modal_card_selected.png", img)
             btn_x: Optional[int] = None
             btn_y: Optional[int] = None
             items = run_ocr_items(context, img, roi=(100, 820, 605, 345))
@@ -2914,8 +2908,8 @@ class RecordTimerAndLeaveAct(CustomAction):
             )
         smoke_dir = self.hub.project_root / "logs" / "smoke"
         smoke_dir.mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(
-            str(smoke_dir / "live_room1_entered.png"),
+        imwrite_utf8(
+            smoke_dir / "live_room1_entered.png",
             ensure_720p(ctrl.post_screencap().wait().get()),
         )
 
@@ -3611,7 +3605,7 @@ class ExploreNormalFloorAct(CustomAction):
     def _is_still_in_room(self, image: np.ndarray) -> bool:
         """检查左上角是否仍存在纪念碑房间「离开」按钮。"""
         img = ensure_720p(image)
-        tpl_leave = cv2.imread(str(self.hub.templates_dir / "btn_leave_room.png"), cv2.IMREAD_COLOR)
+        tpl_leave = imread_utf8(self.hub.templates_dir / "btn_leave_room.png")
         if tpl_leave is None:
             return True
         _, lv_v, _, _ = cv2.minMaxLoc(
@@ -4040,7 +4034,7 @@ class CombatRerollEscapeAct(CustomAction):
 
     def _is_back_in_monument_room(self, context: Context, image: np.ndarray) -> bool:
         img = ensure_720p(image)
-        tpl_leave = cv2.imread(str(self.hub.templates_dir / "btn_leave_room.png"), cv2.IMREAD_COLOR)
+        tpl_leave = imread_utf8(self.hub.templates_dir / "btn_leave_room.png")
         if tpl_leave is not None:
             _, lv_v, _, _ = cv2.minMaxLoc(
                 cv2.matchTemplate(img[95:210, 5:110], tpl_leave, cv2.TM_CCOEFF_NORMED)

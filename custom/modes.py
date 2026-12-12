@@ -122,18 +122,23 @@ def apply_mode(
     """把模式参数与用户覆盖层合进 config，并在 config 里挂上 `mode` 元信息。
 
     合并优先级（后者覆盖前者）：config.json → config/modes/<id>.json → config/user.json。
-    monument_order / four_paths / cooldown_seconds 由模式提供默认值，config.json 与
-    user.json 仍可覆盖（老用户不动手就与 v1.0 完全一致）。
+    模式里的 monument_order / four_paths / cooldown_seconds **真正覆盖** config.json 的同名值
+    （config.json 只是没装模式时的兜底），最后由 user.json 深合并压过前面两层；
+    `mode_id` 也允许由 user.json 指定，便于同一份配置文件切模式。
     """
-    mode = load_mode(base_dir, mode_id or config.get("mode_id") or DEFAULT_MODE)
+    # 先读用户覆盖层：允许 user.json 里的 mode_id 决定加载哪个模式
+    user = load_user_override(base_dir)
+    chosen = mode_id or user.get("mode_id") or config.get("mode_id") or DEFAULT_MODE
+    mode = load_mode(base_dir, chosen)
+
     merged = _deep_merge(config, {})
     mon = dict(merged.get("monument") or {})
-    mon.setdefault("monument_order", list(mode["monument_order"]))
-    mon.setdefault("four_paths", list(mode["four_paths"]))
-    mon.setdefault("cooldown_seconds", int(mode.get("cooldown_seconds", 3600)))
+    # 模式值覆盖 config.json（不是 setdefault），否则新模式 JSON 永远被老配置压住
+    mon["monument_order"] = list(mode["monument_order"])
+    mon["four_paths"] = list(mode["four_paths"])
+    mon["cooldown_seconds"] = int(mode.get("cooldown_seconds", 3600))
     merged["monument"] = mon
 
-    user = load_user_override(base_dir)
     if user:
         merged = _deep_merge(merged, user)
 

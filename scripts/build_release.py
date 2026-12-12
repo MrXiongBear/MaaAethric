@@ -277,6 +277,9 @@ def check_required_files(stage: Path, with_runtime: bool) -> None:
     ]
     if with_runtime:
         required.append("runtime/python.exe")
+        # Windows 便携运行时的命门：缺 python3XX.dll 会去 PATH 里捡别的 Python，prefix 直接跑偏
+        if not list((stage / "runtime").glob("python3*.dll")):
+            raise SystemExit("发布包缺 runtime/python3XX.dll（便携运行时无法独立启动）")
     missing = [r for r in required if not (stage / r).is_file()]
     if missing:
         raise SystemExit(f"发布包缺文件：{missing}")
@@ -286,7 +289,8 @@ def check_required_files(stage: Path, with_runtime: bool) -> None:
     log(f"完整性检查通过：必需文件齐全，单测样本 {len(samples)} 张")
 
 
-def make_zip(stage: Path, zip_path: Path) -> tuple[int, int]:
+def make_zip(stage: Path, zip_path: Path, top_dir: str) -> tuple[int, int]:
+    """打包：所有条目统一放在 `top_dir/` 下，解压后是一个干净的独立目录而不是散落一地。"""
     zip_path.parent.mkdir(parents=True, exist_ok=True)
     if zip_path.exists():
         zip_path.unlink()
@@ -297,7 +301,7 @@ def make_zip(stage: Path, zip_path: Path) -> tuple[int, int]:
             if item.is_dir():
                 continue
             rel = item.relative_to(stage).as_posix()
-            zf.write(item, rel)
+            zf.write(item, f"{top_dir}/{rel}")
             files += 1
             raw += item.stat().st_size
     return files, raw
@@ -331,7 +335,7 @@ def main() -> int:
     check_required_files(stage, with_runtime)
     verify_runtime(stage, with_runtime)
 
-    files, raw = make_zip(stage, zip_path)
+    files, raw = make_zip(stage, zip_path, name)
     size_mb = zip_path.stat().st_size / 1e6
     log(f"打包完成：{zip_path}")
     log(f"文件数={files} 原始体积={raw / 1e6:.1f}MB 压缩后={size_mb:.1f}MB")

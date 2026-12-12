@@ -5,3 +5,4 @@ logs/
 state/
 .scratch/
 STOP.txt
+config/user.json

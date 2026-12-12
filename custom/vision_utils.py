@@ -246,7 +246,7 @@ def detect_dpad_passable(
         if is_passable and tpl_dir is not None:
             tpl_path = tpl_dir / f"dpad_{direction}.png"
             if tpl_path.exists():
-                tpl = cv2.imread(str(tpl_path), cv2.IMREAD_COLOR)
+                tpl = imread_utf8(tpl_path)
                 if tpl is not None:
                     pad = 8
                     sx1, sy1 = max(0, x - pad), max(0, y - pad)
@@ -458,8 +458,13 @@ _OPPOSITE_DIR: dict[str, str] = {
 }
 
 
-def imread_unicode(path: Path | str) -> Optional[np.ndarray]:
-    """兼容 Windows 中文/Unicode 路径与空格的文件读取（cv2.imread 在中文路径会静默失败）。"""
+def imread_utf8(path: Path | str) -> Optional[np.ndarray]:
+    """兼容 Windows 中文/Unicode 路径与空格的文件读取。
+
+    `cv2.imread` 在中文路径下会**静默返回 None**（不抛异常），便携包一旦解压到
+    `桌面`/`下载`/`D:\\游戏\\MaaAethric` 这类路径，全部模板匹配会瞬间失效。
+    因此项目内禁止直接调用 cv2.imread / cv2.imwrite，统一走这里与 imwrite_utf8。
+    """
     p = Path(path)
     if not p.exists():
         return None
@@ -467,6 +472,22 @@ def imread_unicode(path: Path | str) -> Optional[np.ndarray]:
     if buf.size == 0:
         return None
     return cv2.imdecode(buf, cv2.IMREAD_COLOR)
+
+
+def imwrite_utf8(path: Path | str, image: np.ndarray) -> bool:
+    """兼容 Windows 中文/Unicode 路径的图像落盘（cv2.imwrite 同样会静默失败）。"""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    ok, buf = cv2.imencode(p.suffix or ".png", image)
+    if not ok:
+        return False
+    buf.tofile(str(p))
+    return True
+
+
+def imread_unicode(path: Path | str) -> Optional[np.ndarray]:
+    """兼容 Windows 中文/Unicode 路径与空格的文件读取（cv2.imread 在中文路径会静默失败）。"""
+    return imread_utf8(path)
 
 
 def build_scene_shift_mask() -> np.ndarray:

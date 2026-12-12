@@ -1,8 +1,8 @@
-# MaaAethric v1.0 ·《Hero of Aethric》活动纪念碑全自动挂机脚本 (MaaFramework)
+# MaaAethric v1.0.1 ·《Hero of Aethric》活动纪念碑全自动挂机脚本 (MaaFramework)
 
 基于 **MaaFramework v6.0.0（Pipeline JSON + Python Custom Recognition/Action）** 构建的《Hero of Aethric》活动纪念碑全自动无人值守挂机系统。
 
-> **v1.0 稳定基线（2026-12-12）**：四座活动纪念碑可无人值守连转。平时挂机只需一行：
+> **v1.0.1 稳定基线（2026-12-12）**：四座活动纪念碑可无人值守连转。平时挂机只需一行：
 > ```bat
 > start.cmd
 > ```
@@ -10,12 +10,12 @@
 
 ### 绿色便携版（免装 Python）
 
-发布包在 `dist\MaaAethric_v1.0_win64.zip`，解压到任意目录（路径别带空格更稳）双击 `start.cmd` 即可，包内自带精简 Python 3.12 运行时与 OCR 模型：
+发布包在 `dist\MaaAethric_v1.0.1_win64.zip`，解压到任意目录（路径别带空格更稳）双击 `start.cmd` 即可，包内自带精简 Python 3.12 运行时与 OCR 模型：
 
 ```bat
 :: 解压后目录里直接跑（不需要装 Python / 不需要 pip install）
 start.cmd                 :: 无人值守挂机
-start.cmd --test-all      :: 12 组离线单测
+start.cmd --test-all      :: 13 组离线单测
 start.cmd --list-modes    :: 看有哪些玩法模式
 ```
 
