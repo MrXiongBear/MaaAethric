@@ -2499,20 +2499,30 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
             or total_opened_recorded > opened_before
         )
         if not made_progress:
-            empty_round_streak += 1
-            print(
-                f"\n[Guardrail 防空转警告] 本轮开启 0 座纪念碑且进入 0 个日常槽位 "
-                f"(连续无进展轮次: {empty_round_streak}/3)！"
-            )
-            if empty_round_streak >= 3:
-                print("[Guardrail 停机] 连续 3 轮全败无任何可刷纪念碑，为防止无限空转刷屏已安全退出！")
-                return "连续 3 轮无任何可刷纪念碑（全部冷却/槽位空），防空转护栏主动停机"
-            print("[Guardrail 退避] 强制等待 30 秒退避后再重试（按 Ctrl+C 或新建 STOP.txt 可随时停机）...")
-            interruptible_sleep(30.0, hub, tasker)
-            hub.state.start_new_round()
-            continue
-
-        empty_round_streak = 0
+            # 四碑都在冷却 ≠ 空转：这是「等 1 小时再打」的正常状态，必须交给 Phase 7 等着，
+            # 否则一启动就 3 轮退避后自杀（010 run8 实测 100s 就被防空转护栏停掉）。
+            waiting_cds = hub.state.get_all_cooldowns()
+            if any(rem > 0.0 for rem in waiting_cds.values()):
+                print(
+                    f"\n[Guardrail] 本轮无碑可开，但仍有碑在冷却中 → 不算空转，转 Phase 7 等最早到期。"
+                    f" {hub.state.format_cooldown_line()}"
+                )
+                empty_round_streak = 0
+            else:
+                empty_round_streak += 1
+                print(
+                    f"\n[Guardrail 防空转警告] 本轮开启 0 座纪念碑且进入 0 个日常槽位 "
+                    f"(连续无进展轮次: {empty_round_streak}/3)！"
+                )
+                if empty_round_streak >= 3:
+                    print("[Guardrail 停机] 连续 3 轮全败无任何可刷纪念碑，为防止无限空转刷屏已安全退出！")
+                    return "连续 3 轮无任何可刷纪念碑（全部冷却/槽位空），防空转护栏主动停机"
+                print("[Guardrail 退避] 强制等待 30 秒退避后再重试（按 Ctrl+C 或新建 STOP.txt 可随时停机）...")
+                interruptible_sleep(30.0, hub, tasker)
+                hub.state.start_new_round()
+                continue
+        else:
+            empty_round_streak = 0
 
         # ---------- 阶段 7：1 小时独立冷却计时器与无人值守循环 ----------
         print("\n[Phase 7] 本轮纪念碑已处理完毕，进入独立冷却监控...")
