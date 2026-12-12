@@ -1,0 +1,143 @@
+{
+  "OpenSingleMonument": {
+    "recognition": "DirectHit",
+    "timeout": 8000,
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "TravelToMonumentAct"
+      }
+    },
+    "post_delay": 150,
+    "next": [
+      "ClickMonumentFloatingTag",
+      "SelectEventCardAndLongPress"
+    ],
+    "pre_delay": 0
+  },
+  "ClickMonumentFloatingTag": {
+    "timeout": 10000,
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "roi": [
+          50,
+          60,
+          650,
+          640
+        ],
+        "expected": [
+          "点击进入"
+        ]
+      }
+    },
+    "action": "Click",
+    "post_delay": 300,
+    "next": [
+      "SelectEventCardAndLongPress"
+    ],
+    "pre_delay": 0
+  },
+  "SelectEventCardAndLongPress": {
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "roi": [
+          110,
+          110,
+          590,
+          1060
+        ],
+        "expected": [
+          "以默认模式进入",
+          "大纪念碑",
+          "长按进入"
+        ]
+      }
+    },
+    "timeout": 12000,
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "SelectEventCardAndOpenAct"
+      }
+    },
+    "post_delay": 250,
+    "next": [
+      "ConfirmEnteredRoomAndLeave"
+    ],
+    "pre_delay": 0
+  },
+  "ConfirmEnteredRoomAndLeave": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "RoomFloorReco",
+        "custom_recognition_param": {
+          "kind": "entry"
+        }
+      }
+    },
+    "timeout": 12000,
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "RecordTimerAndLeaveAct"
+      }
+    },
+    "post_delay": 300,
+    "next": [],
+    "pre_delay": 0
+  },
+  "EnterDailyActivitySlot": {
+    "recognition": "DirectHit",
+    "timeout": 10000,
+    "action": "DoNothing",
+    "next": [
+      "ClickDailyGreenContinue",
+      "OpenDailyActivityModal"
+    ],
+    "pre_delay": 0
+  },
+  "OpenDailyActivityModal": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "DailyBadgeOnOverworldReco"
+      }
+    },
+    "timeout": 5000,
+    "action": "Click",
+    "post_delay": 300,
+    "next": [
+      "ClickDailyGreenContinue"
+    ],
+    "pre_delay": 0
+  },
+  "ClickDailyGreenContinue": {
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "roi": [
+          20,
+          20,
+          260,
+          110
+        ],
+        "expected": [
+          "日常活动"
+        ]
+      }
+    },
+    "timeout": 6000,
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "EnterDailySlotAct"
+      }
+    },
+    "post_delay": 400,
+    "next": [],
+    "pre_delay": 0
+  }
+}

@@ -1,0 +1,283 @@
+{
+  "ClearActiveMonument": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "rate_limit": 100,
+    "timeout": 60000,
+    "next": [
+      "HandleMonumentComplete",
+      "HandleCombatDefeat",
+      "HandleCombatVictory",
+      "HandleCombatReroll",
+      "HandleCombatFight",
+      "HandlePressToFightConfirm",
+      "HandleRoomCompleteModal",
+      "HandleChestSelection",
+      "HandleBossConfirmModal",
+      "HandleFloor1ChoosePath",
+      "HandleFloor12Boss",
+      "HandleNormalFloorExplore"
+    ],
+    "pre_delay": 0
+  },
+  "HandleMonumentComplete": {
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "roi": [
+          180,
+          650,
+          360,
+          180
+        ],
+        "expected": [
+          "离开纪念碑"
+        ]
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "LeaveCompletedMonumentAct"
+      }
+    },
+    "post_delay": 200,
+    "next": [],
+    "pre_delay": 0
+  },
+  "HandleCombatDefeat": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "DefeatScreenReco"
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "CombatDefeatSkipAct"
+      }
+    },
+    "post_delay": 200,
+    "next": [],
+    "pre_delay": 0
+  },
+  "HandleCombatVictory": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "VictoryScreenReco"
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "CombatVictoryContinueAct"
+      }
+    },
+    "post_delay": 120,
+    "next": [
+      "ClearActiveMonument"
+    ],
+    "pre_delay": 0
+  },
+  "HandleCombatReroll": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "SummonCountReco",
+        "custom_recognition_param": {
+          "mode": "need_reroll"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "CombatRerollEscapeAct"
+      }
+    },
+    "post_delay": 150,
+    "next": [
+      "ClearActiveMonument"
+    ],
+    "pre_delay": 0
+  },
+  "HandleCombatFight": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "SummonCountReco",
+        "custom_recognition_param": {
+          "mode": "ready_fight"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "CombatCastFortressAct"
+      }
+    },
+    "post_delay": 120,
+    "next": [
+      "ClearActiveMonument"
+    ],
+    "pre_delay": 0
+  },
+  "HandlePressToFightConfirm": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "PressToFightReco"
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "PressToFightConfirmAct"
+      }
+    },
+    "post_delay": 200,
+    "next": [
+      "ClearActiveMonument"
+    ],
+    "pre_delay": 0
+  },
+  "HandleRoomCompleteModal": {
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "roi": [
+          160,
+          300,
+          400,
+          220
+        ],
+        "expected": [
+          "房间攻略完成"
+        ]
+      }
+    },
+    "action": {
+      "type": "Click",
+      "param": {
+        "target": [
+          260,
+          1125,
+          200,
+          60
+        ]
+      }
+    },
+    "post_delay": 200,
+    "next": [
+      "ClearActiveMonument"
+    ],
+    "pre_delay": 0
+  },
+  "HandleChestSelection": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "ChestPriorityReco"
+      }
+    },
+    "pre_delay": 100,
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "SelectAndOpenChestAct"
+      }
+    },
+    "post_delay": 200,
+    "next": [
+      "ClearActiveMonument"
+    ]
+  },
+  "HandleBossConfirmModal": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "PressToFightReco"
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "BossFloorStepAct"
+      }
+    },
+    "post_delay": 300,
+    "next": [
+      "ClearActiveMonument"
+    ],
+    "pre_delay": 0
+  },
+  "HandleFloor1ChoosePath": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "RoomFloorReco",
+        "custom_recognition_param": {
+          "kind": "floor_1"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "ChooseUniquePathAct"
+      }
+    },
+    "post_delay": 200,
+    "next": [
+      "ClearActiveMonument"
+    ],
+    "pre_delay": 0
+  },
+  "HandleFloor12Boss": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "RoomFloorReco",
+        "custom_recognition_param": {
+          "kind": "boss"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "BossFloorStepAct"
+      }
+    },
+    "post_delay": 150,
+    "next": [
+      "ClearActiveMonument"
+    ],
+    "pre_delay": 0
+  },
+  "HandleNormalFloorExplore": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "RoomFloorReco",
+        "custom_recognition_param": {
+          "kind": "normal"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "ExploreNormalFloorAct"
+      }
+    },
+    "post_delay": 100,
+    "next": [
+      "ClearActiveMonument"
+    ],
+    "pre_delay": 0
+  }
+}

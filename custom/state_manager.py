@@ -1,0 +1,255 @@
+"""状态与计时器持久化模块。
+
+负责管理：
+1. state/monument_timers.json：4 座纪念碑独立 1 小时（默认 3600s）冷却计时器。
+2. state/round_state.json：当前轮次开启进度、通关/翻车跳过记录，以及 4 条之路不重复分配（used_paths）。
+所有 JSON 文件严格采用 UTF-8 无 BOM 编码落盘，支持中断重启恢复。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+
+DEFAULT_MONUMENTS = [
+    "瓦肯纪念碑",
+    "以斯拉纪念碑",
+    "索尔纪念碑",
+    "狄蜜特纪念碑",
+]
+
+DEFAULT_PATHS = [
+    "野兽之路",
+    "战士之路",
+    "法师之路",
+    "盗贼之路",
+]
+
+
+def load_json_utf8(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+    """以 UTF-8（兼容读取并剥离可能存在的外部 BOM）读取 JSON 文件。"""
+    if not path.exists():
+        return json.loads(json.dumps(default))
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+        data = json.loads(text)
+        if isinstance(data, dict):
+            return data
+    except Exception as exc:
+        print(f"[StateManager] 读取 {path} 失败，使用默认状态: {exc}")
+    return json.loads(json.dumps(default))
+
+
+def save_json_utf8_nobom(path: Path, data: dict[str, Any]) -> None:
+    """严格以 UTF-8 无 BOM 编码保存 JSON 文件。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    path.write_bytes(content.encode("utf-8"))
+
+
+class StateManager:
+    """纪念碑独立冷却计时器与轮次四路状态管理器。"""
+
+    def __init__(
+        self,
+        project_root: Path | str,
+        cooldown_seconds: int = 3600,
+        monument_order: Optional[list[str]] = None,
+        four_paths: Optional[list[str]] = None,
+    ) -> None:
+        self.project_root = Path(project_root)
+        self.state_dir = self.project_root / "state"
+        self.timers_path = self.state_dir / "monument_timers.json"
+        self.round_path = self.state_dir / "round_state.json"
+
+        self.cooldown_seconds = int(cooldown_seconds)
+        self.monument_order = list(monument_order or DEFAULT_MONUMENTS)
+        self.four_paths = list(four_paths or DEFAULT_PATHS)
+
+        self.timers: dict[str, Any] = self._load_timers()
+        self.round_state: dict[str, Any] = self._load_round_state()
+        self.save_all()
+
+    def _default_timers(self) -> dict[str, Any]:
+        return {
+            "cooldown_seconds": self.cooldown_seconds,
+            "monuments": {
+                name: {
+                    "opened_at": 0.0,
+                    "opened_iso": "",
+                }
+                for name in self.monument_order
+            },
+        }
+
+    def _default_round_state(self) -> dict[str, Any]:
+        return {
+            "round_id": 1,
+            "phase": "opening",
+            "opened_monuments": [],
+            "completed_monuments": [],
+            "failed_monuments": [],
+            "used_paths": [],
+            "monument_path_map": {},
+            "current_monument": None,
+            "updated_at": "",
+        }
+
+    def _load_timers(self) -> dict[str, Any]:
+        data = load_json_utf8(self.timers_path, self._default_timers())
+        data["cooldown_seconds"] = self.cooldown_seconds
+        monuments = data.setdefault("monuments", {})
+        for name in self.monument_order:
+            if name not in monuments or not isinstance(monuments[name], dict):
+                monuments[name] = {"opened_at": 0.0, "opened_iso": ""}
+        return data
+
+    def _load_round_state(self) -> dict[str, Any]:
+        default = self._default_round_state()
+        data = load_json_utf8(self.round_path, default)
+        for key, val in default.items():
+            if key not in data:
+                data[key] = val
+        return data
+
+    def save_timers(self) -> None:
+        """持久化保存 monument_timers.json（UTF-8 无 BOM）。"""
+        self.timers["cooldown_seconds"] = self.cooldown_seconds
+        save_json_utf8_nobom(self.timers_path, self.timers)
+
+    def save_round_state(self) -> None:
+        """持久化保存 round_state.json（UTF-8 无 BOM）。"""
+        self.round_state["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        save_json_utf8_nobom(self.round_path, self.round_state)
+
+    def save_all(self) -> None:
+        self.save_timers()
+        self.save_round_state()
+
+    # -------------------- 独立 1 小时冷却计时器 --------------------
+
+    def record_monument_opened(self, monument_name: str, timestamp: Optional[float] = None) -> float:
+        """确认进入房间 1 OF 12 时调用，立刻记录该纪念碑独立开启时间戳并落盘。"""
+        now = float(timestamp if timestamp is not None else time.time())
+        iso = datetime.fromtimestamp(now).isoformat(timespec="seconds")
+        self.timers.setdefault("monuments", {})[monument_name] = {
+            "opened_at": now,
+            "opened_iso": iso,
+        }
+        self.save_timers()
+
+        opened_list: list[str] = self.round_state.setdefault("opened_monuments", [])
+        if monument_name not in opened_list:
+            opened_list.append(monument_name)
+        self.save_round_state()
+        return now
+
+    def get_remaining_cooldown(self, monument_name: str, now: Optional[float] = None) -> float:
+        """获取指定纪念碑剩余冷却秒数（<=0 表示冷却已就绪）。"""
+        cur = float(now if now is not None else time.time())
+        info = self.timers.get("monuments", {}).get(monument_name, {})
+        opened_at = float(info.get("opened_at", 0.0) or 0.0)
+        if opened_at <= 0.0:
+            return 0.0
+        rem = (opened_at + self.cooldown_seconds) - cur
+        return max(0.0, rem)
+
+    def get_all_cooldowns(self, now: Optional[float] = None) -> dict[str, float]:
+        """获取全部 4 座纪念碑各自的剩余冷却秒数。"""
+        cur = float(now if now is not None else time.time())
+        return {name: self.get_remaining_cooldown(name, cur) for name in self.monument_order}
+
+    def format_cooldown_line(self, now: Optional[float] = None) -> str:
+        """格式化终端单行倒计时文本，展示 4 座纪念碑各自剩余冷却。"""
+        cds = self.get_all_cooldowns(now)
+        parts: list[str] = []
+        for name, sec in cds.items():
+            short = name.replace("纪念碑", "")
+            if sec <= 0:
+                parts.append(f"{short}: 就绪")
+            else:
+                mm, ss = divmod(int(sec), 60)
+                parts.append(f"{short}: {mm:02d}:{ss:02d}")
+        return " | ".join(parts)
+
+    # -------------------- 轮次进度与四路不重复分配 --------------------
+
+    def start_new_round(self) -> None:
+        """开启新一轮 4 碑循环，重置本轮 used_paths 与进度列表。"""
+        next_id = int(self.round_state.get("round_id", 0)) + 1
+        self.round_state = {
+            "round_id": next_id,
+            "phase": "opening",
+            "opened_monuments": [],
+            "completed_monuments": [],
+            "failed_monuments": [],
+            "used_paths": [],
+            "monument_path_map": {},
+            "current_monument": None,
+            "updated_at": "",
+        }
+        self.save_round_state()
+
+    def set_phase(self, phase: str) -> None:
+        self.round_state["phase"] = phase
+        self.save_round_state()
+
+    def set_current_monument(self, monument_name: Optional[str]) -> None:
+        self.round_state["current_monument"] = monument_name
+        self.save_round_state()
+
+    def pick_unused_path(self, visible_paths: Optional[list[str]] = None) -> str:
+        """从四条之路中选择一条本轮尚未使用的之路（确保 4 座纪念碑各选 1 条不重复）。"""
+        used: list[str] = self.round_state.get("used_paths", [])
+        unused = [p for p in self.four_paths if p not in used]
+        if not unused:
+            # 若 4 条已全用完（异常重进兜底），循环回第 1 条
+            unused = list(self.four_paths)
+
+        if visible_paths:
+            for p in unused:
+                if p in visible_paths:
+                    return p
+        return unused[0]
+
+    def mark_path_used(self, path_name: str, monument_name: Optional[str] = None) -> None:
+        """确认选路进入第 2 层后持久化记录该路线已使用。"""
+        used: list[str] = self.round_state.setdefault("used_paths", [])
+        if path_name not in used:
+            used.append(path_name)
+        m_name = monument_name or self.round_state.get("current_monument")
+        if m_name:
+            self.round_state.setdefault("monument_path_map", {})[m_name] = path_name
+        self.save_round_state()
+
+    def mark_monument_completed(self, monument_name: Optional[str] = None) -> None:
+        """纪念碑第 12 层通关并离开纪念碑后标记完成。"""
+        name = monument_name or self.round_state.get("current_monument")
+        if name:
+            comp: list[str] = self.round_state.setdefault("completed_monuments", [])
+            if name not in comp:
+                comp.append(name)
+        self.round_state["current_monument"] = None
+        self.save_round_state()
+
+    def mark_monument_failed(self, monument_name: Optional[str] = None) -> None:
+        """战斗翻车阵亡时标记本轮跳过该纪念碑，避免死循环重试。"""
+        name = monument_name or self.round_state.get("current_monument")
+        if name:
+            failed: list[str] = self.round_state.setdefault("failed_monuments", [])
+            if name not in failed:
+                failed.append(name)
+        self.round_state["current_monument"] = None
+        self.save_round_state()
+
+    def is_monument_done_or_skipped(self, monument_name: str) -> bool:
+        comp = self.round_state.get("completed_monuments", [])
+        failed = self.round_state.get("failed_monuments", [])
+        return (monument_name in comp) or (monument_name in failed)
+
+    def all_monuments_finished_this_round(self) -> bool:
+        return all(self.is_monument_done_or_skipped(m) for m in self.monument_order)

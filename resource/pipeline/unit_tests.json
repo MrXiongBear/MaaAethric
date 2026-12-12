@@ -1,0 +1,243 @@
+{
+  "TestCombatSingleStep": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "timeout": 5000,
+    "next": [
+      "TestCombatVictory",
+      "TestCombatReroll",
+      "TestCombatFight"
+    ],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestCombatVictory": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "VictoryScreenReco"
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "CombatVictoryContinueAct"
+      }
+    },
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestCombatReroll": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "SummonCountReco",
+        "custom_recognition_param": {
+          "mode": "need_reroll"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "CombatRerollEscapeAct"
+      }
+    },
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestCombatFight": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "SummonCountReco",
+        "custom_recognition_param": {
+          "mode": "ready_fight"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "CombatCastFortressAct"
+      }
+    },
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestChestSingleStep": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "ChestPriorityReco"
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "SelectAndOpenChestAct"
+      }
+    },
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestFloorDpadReco": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "DpadPassableReco"
+      }
+    },
+    "action": "DoNothing",
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestMinimapReco": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "MinimapMonsterReco"
+      }
+    },
+    "action": "DoNothing",
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestBossSingleStep": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "timeout": 5000,
+    "next": [
+      "TestMonumentComplete",
+      "TestBossConfirm",
+      "TestBossFloorWalk"
+    ],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestMonumentComplete": {
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "roi": [
+          180,
+          650,
+          360,
+          180
+        ],
+        "expected": [
+          "离开纪念碑"
+        ]
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "LeaveCompletedMonumentAct"
+      }
+    },
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestBossConfirm": {
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "roi": [
+          350,
+          360,
+          350,
+          170
+        ],
+        "expected": [
+          "长按进入战斗"
+        ]
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "BossFloorStepAct"
+      }
+    },
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestPressToFightConfirm": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "PressToFightReco"
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "PressToFightConfirmAct"
+      }
+    },
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestPressToFightGuard": {
+    "recognition": "DirectHit",
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "PressToFightConfirmAct"
+      }
+    },
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestEntryRoomAnyFloor": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "RoomFloorReco",
+        "custom_recognition_param": {
+          "kind": "entry"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "RecordTimerAndLeaveAct"
+      }
+    },
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
+  "TestBossFloorWalk": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "RoomFloorReco",
+        "custom_recognition_param": {
+          "kind": "boss"
+        }
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "BossFloorStepAct"
+      }
+    },
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  }
+}

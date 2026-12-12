@@ -1,0 +1,122 @@
+# MaaAethric v1.0 ·《Hero of Aethric》活动纪念碑全自动挂机脚本 (MaaFramework)
+
+基于 **MaaFramework v6.0.0（Pipeline JSON + Python Custom Recognition/Action）** 构建的《Hero of Aethric》活动纪念碑全自动无人值守挂机系统。
+
+> **v1.0 稳定基线（2026-12-12）**：四座活动纪念碑可无人值守连转。平时挂机只需一行：
+> ```bat
+> E:\HoA_Monument_MAA\start.cmd
+> ```
+> 默认启用：左侧地点抽屉直达切碑（不再 8×12 盲扫）· 小地图石台 BFS 清怪 · 战后及时核图（消横跳）· 长按进战 3 次熔断 · 卡死熔断 · 阵亡跳过 · `Ctrl+C`/`STOP.txt` 优雅退出并清理进程。
+
+---
+
+## 一、目录结构
+
+```text
+E:\HoA_Monument_MAA\
+├── config.json                     # 集中配置文件（ADB端口/冷却/召唤物阈值/宝箱优先级等，UTF-8无BOM）
+├── main.py                         # 主入口（7阶段无人值守主循环 + 单模块测试套件）
+├── start.cmd                       # Windows 一键启动脚本（纯 ASCII + CRLF + 无 BOM）
+├── README.md                       # 中文使用与微调说明文档
+├── custom/                         # Python 自定义识别器与动作核心模块
+│   ├── __init__.py
+│   ├── state_manager.py            # 1小时独立冷却计时器 & 轮次四路不重复持久化（UTF-8无BOM）
+│   ├── vision_utils.py             # 召唤物红条计数/十字键亮暗/小地图绿边怪/宝箱4级优先级算法
+│   ├── floor_navigator.py          # 普通层(2~11层)房间连通拓扑记忆图与 BFS/DFS 遍历器
+│   ├── maa_custom.py               # MaaFramework CustomRecognition / CustomAction 注册中心
+│   └── mock_controller.py          # 离线实机截图单元测试控制器
+├── resource/                       # MaaFramework 标准资源包
+│   ├── pipeline/
+│   │   ├── overworld.json          # 大地图跑图开4碑 & 日常活动槽位进入任务流
+│   │   ├── floor.json              # 纪念碑 1~12 层选路/清怪/选箱/头目/战斗总控任务流
+│   │   └── unit_tests.json         # 单模块自动化测试专用 Pipeline 节点
+│   ├── image/                      # 实机截取的 720p 无损模板素材（世界地图4碑/方向键/按钮）
+│   └── model/ocr/                  # MaaCommonAssets ppocr_v4 zh_cn 本地离线 OCR 模型
+├── state/                          # 运行时持久化状态（支持中断重启无缝恢复）
+│   ├── monument_timers.json        # 4座纪念碑各自独立的 opened_at 时间戳
+│   └── round_state.json            # 本轮开启/通关/翻车记录与 used_paths 四路去重记录
+└── logs/                           # MaaFramework 运行日志与实机验收截图 (logs/smoke/)
+```
+
+---
+
+## 二、快速启动与单模块测试
+
+### 1. 游戏与模拟器准备
+1. 启动 **MuMu 12**（简体中文界面，竖屏分辨率如 `720x1280` 或 `1080x1920`，脚本自动按 MaaFramework `720p` 短边标准缩放）。
+2. 游戏内切好**召唤师**（穿戴减冷却饰品，战斗技能面板**第二排左侧**放置 **`堡垒 III`**），角色停留在 **`麦若普斯`** 大地图区域（确保背包有足够 `骷髅钥匙`）。
+
+### 2. 一键启动无人值守挂机
+直接双击运行 `start.cmd`，或在终端执行：
+```bat
+E:\HoA_Monument_MAA\start.cmd
+```
+脚本会自动通过 `MuMuManager.exe adb -v all` / `adb devices` 探测 MuMu 12 端口（优先 `127.0.0.1:16384`）并启动 7 阶段全自动循环。按 `Ctrl + C` 可随时安全停止，进度实时保存在 `state/` 中。
+
+### 3. 单模块测试与实机探测命令
+```bat
+:: 1. 测试召唤师战斗：左半区独立红血条计数（剔除玩家三血条）、<3 逃跑重随、>=3 点堡垒 III、胜利继续
+start.cmd --test-combat
+
+:: 2. 测试普通层：十字方向键亮暗检测、怪物标签过滤（跳过地面金宝箱）、小地图绿边怪残怪校验与拓扑 BFS
+start.cmd --test-floor
+
+:: 3. 测试过层三选一宝箱（砥砺前行）：钥匙 > 欧币 > 材料 > 中间兜底 4 级优先级选择
+start.cmd --test-chest
+
+:: 4. 测试第 12 层最终头目：直走向上(↑)、点击最终头目、长按进入战斗、离开纪念碑及无 BOM 状态持久化
+start.cmd --test-boss
+
+:: 5. 一次性运行全部四大单模块单元测试
+start.cmd --test-all
+
+:: 5.1 单独运行 P0 回归：通用「长按进入战斗」确认页 / 任意楼层进塔 / ScreenGuard 不静默退出
+start.cmd --test-confirm
+
+:: 6. 连接当前运行中的 MuMu 12 探测 ADB 端口、分辨率并执行实时画面自检与 OCR 校验
+start.cmd --probe-live
+
+:: 7. 重置本轮 round_state.json 后从 Phase 1 全新启动
+start.cmd --reset-state
+
+:: 8. 受控单步实机验证（不进死循环：在房间内则断点接管单步；在大地图则只开指定纪念碑并离开回大地图后即刻退出）
+start.cmd --open-once 以斯拉纪念碑
+```
+
+> **紧急优雅停机**：运行中按 `Ctrl + C`（0.2 秒非阻塞即时响应），或在根目录新建空文件 `E:\HoA_Monument_MAA\STOP.txt` 即可通知 MaaFramework 立即中断当前动作并安全保存状态退出。
+
+---
+
+## 三、配置项与微调指南 (`config.json`)
+
+所有参数均集中在 `config.json`（修改后保存为 **UTF-8 无 BOM**）：
+
+| 配置路径 | 默认值 | 说明与微调建议 |
+| :--- | :--- | :--- |
+| `adb.adb_path` | MuMu 自带 `adb.exe` | 若更换模拟器安装路径可修改此处 |
+| `adb.mumu_manager_path` | MuMu `MuMuManager.exe` | 用于启动时自动执行 `MuMuManager.exe adb -v all` 获取动态端口 |
+| `adb.address` | `"127.0.0.1:16384"` | 默认回退端口；若多开固定端口可将 `auto_detect` 设为 `false` |
+| `monument.cooldown_seconds` | `3600` | 单座纪念碑独立冷却秒数（1 小时 = `3600` 秒）；若装备变化可按需调整 |
+| `monument.open_long_press_ms` | `1650` | 开启纪念碑 `长按进入` 及地图 `旅行至此` 的长按毫秒数（低于 `1600` 实测偶发不被识别，别往下调） |
+| `monument.boss_long_press_ms` | `1650` | 第 12 层头目确认页 `长按进入战斗` 的长按毫秒数 |
+| `combat.min_summons` | `3` | 开局左半区召唤物独立红血条下限；`< 3` 自动点左下角 `逃跑` 重进重随 |
+| `combat.max_rerolls` | `15` | 同一怪物最大连续逃跑重随次数上限，达到上限后强制开打防止极端死循环 |
+| `combat.skill_keyword` | `"堡垒"` | 战斗主力点击技能 OCR 关键词；若更换技能可改为对应技能名 |
+| `combat.skill_fallback_roi` | `[108, 1020, 150, 95]` | 当 OCR 未检出技能名时的第二排左侧按钮兜底点击区域 |
+| `exploration.pickup_ground_chest` | `false` | 普通层地面普通金宝箱拾取预留开关（默认 `false` 跳过 `宝箱` 标签提速） |
+| `exploration.chest_ui_settle_ms` | `950` | 点击 `开启之门` 后的强制防跳过等待时间（毫秒，需 `>= 800`） |
+| `exploration.chest_priority` | `["钥匙", "欧币", "材料"]` | `砥砺前行` 三选一宝箱匹配优先级，均未命中时自动选择**中间宝箱** |
+
+---
+
+## 四、常见问题与进阶微调
+
+1. **每月轮换新活动时需要改代码吗？**
+   - **不需要**。阶段 1 双选项界面采用**固定下方第 2 张活动卡片坐标 `(408, 780)`** 定位，完全不依赖当月活动英文/中文标题；层内清怪基于黑底白框标签排除法 + 小地图亮绿描边（`G > 170, G-R > 80, G-B > 80`）通用检测。
+2. **中断重启或重新开始新一轮**：
+   - 脚本重启后会自动读取 `state/monument_timers.json` 与 `state/round_state.json` 恢复当前阶段与本轮已选过的四条之路（`used_paths`）。
+   - 若手动打完或希望强制重置本轮进度（保留冷却计时器），只需删除 `state/round_state.json` 后重启 `start.cmd`。
+3. **安全保护设计**：
+   - 在 `日常活动` 槽位界面，代码与 ROI 均对点击横坐标施加了 **`x >= 525` 物理硬断言**，从根本上杜绝误触左侧红色 `移除`（`x ≈ 375~508`）按钮。
+   - **长按进战熔断**（v1.0）：连续 `3` 次长按后技能栏仍未就绪即中止长按，`8s → 16s → 32s → 60s` 递进抑制「长按进入战斗」识别，交回房间重扫标签/重定位；画面已是战斗指令面板时直接跳过补按。旧版曾在同一点位连按 42 次白等 103s。
+   - **单座 / 单层挂钟熔断**：`--clear-once` 单座 35 分钟上限；单层步数上限见 `config.json` 的 `exploration.max_floor_steps`。
