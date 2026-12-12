@@ -57,6 +57,8 @@ MAP_MATCH_THRESHOLD: float = 0.84
 # 左下方 (x<270) 是空地图，可一直点到底部边缘
 PIN_CLICK_Y_MAX: int = 1040
 PIN_LEFT_ZONE_X_MAX: int = 270
+# 左下角空地图带的下界：实测再往下 (y>1160) 就会碰到任务/物品圆钮与十字键，
+# 世界地图「旅行至此」点这里会误开面板，所以左下分区只允许点到 1160
 PIN_LEFT_ZONE_Y_MAX: int = 1160
 PIN_BOTTOM_BUTTONS: tuple[tuple[int, int, int], ...] = ((359, 1195, 95), (559, 1197, 95))
 
@@ -69,6 +71,7 @@ def pin_hits_bottom_button(x: int, y: int) -> bool:
 DRAWER_TOGGLE_PT: tuple[int, int] = (28, 700)
 DRAWER_CLOSE_PT: tuple[int, int] = (360, 1195)
 DRAWER_LIST_ROI: tuple[int, int, int, int] = (0, 40, 360, 1140)  # x, y, w, h
+# 游戏 bug：碑的冷却到点后抽屉仍常驻显示「1 分钟」，因此 0/1 分钟都当就绪，>=2 才算冷却中
 DRAWER_READY_MAX_CD_MIN: int = 2
 
 
@@ -209,6 +212,13 @@ class RuntimeHub:
             ["野兽之路", "战士之路", "法师之路", "盗贼之路"],
         )
         self.cooldown_seconds: int = int(mon_cfg.get("cooldown_seconds", 3600))
+        # 模式层：层数与进门卡片策略由 config/modes/<mode_id>.json 提供（011 解耦），
+        # 底座代码只认 hub.expected_floors / hub.entry_card，不认识任何具体玩法。
+        mode_cfg = config.get("mode") or {}
+        self.mode_id: str = str(config.get("mode_id") or mode_cfg.get("mode_id") or "event_monument_12f")
+        self.expected_floors: int = int(mode_cfg.get("expected_floors", EVENT_MONUMENT_FLOORS))
+        self.entry_card: str = str(mode_cfg.get("entry_card", "event_lower"))
+        self.clear_policy: str = str(mode_cfg.get("clear_policy", "minimap_green_monsters"))
         self.monument_lifetime_s: int = int(mon_cfg.get("lifetime_seconds", 7200))
         self.open_long_press_ms: int = int(mon_cfg.get("open_long_press_ms", 1400))
         self.boss_long_press_ms: int = int(mon_cfg.get("boss_long_press_ms", 1400))
@@ -275,7 +285,7 @@ class RuntimeHub:
         self.skill_cached_box: Optional[tuple[int, int, int, int]] = None
         self.reroll_count: int = 0
         self.last_floor_num: int = 0
-        self.total_floors: int = 12
+        self.total_floors: int = int(mode_cfg.get("expected_floors", EVENT_MONUMENT_FLOORS))
         self.target_monument_to_open: Optional[str] = None
         # 记录当前格尝试点击却未进入战斗的远端标签位置，避免原地重复点击隔壁房间的标签
         self.ignored_far_tags_at_pos: dict[tuple[int, int], int] = {}
@@ -948,13 +958,13 @@ PRESS_TO_FIGHT_SUPPRESS_SEC: float = 8.0
 CARD_SELECT_RETRY_OFFSET_PX: int = 90
 
 
-def is_wrong_monument_mode(total_floors: int) -> bool:
-    """进图后判定是否误入了普通纪念碑（层数多于活动模式的 12 层）。"""
+def is_wrong_monument_mode(total_floors: int, expected_floors: int = EVENT_MONUMENT_FLOORS) -> bool:
+    """进图后判定是否误入了普通纪念碑（层数多于当前模式约定的层数，默认 12 层）。"""
     try:
         tot = int(total_floors)
     except (TypeError, ValueError):
         return False
-    return tot > EVENT_MONUMENT_FLOORS
+    return tot > int(expected_floors)
 
 
 def apply_monotonic_floor_guard(cur_f: int, tot_f: int, known_floor: int) -> tuple[int, bool]:
@@ -2767,6 +2777,12 @@ class SelectEventCardAndOpenAct(CustomAction):
             btn = self.find_pink_enter_button(img)
             card_y = (btn[1] - 130) if btn else 880
 
+        # 模式层 `entry_card`：event_lower=下方活动卡（v1.0 唯一实机验收过的策略）；
+        # default_upper=上方「大纪念碑·以默认模式进入」那张（预留给 13 层普通模式类玩法），
+        # 只做落点上移，未在实机上验收过，别在 12 层活动模式里打开。
+        if self.hub.entry_card == "default_upper":
+            card_y -= 140
+
         card_y = apply_card_select_offset(card_y, attempt, self.hub.card_select_offset_px)
         return (408, card_y)
 
@@ -2875,10 +2891,10 @@ class RecordTimerAndLeaveAct(CustomAction):
         # ITEM-008 进图后的模式校验：活动纪念碑固定 12 层，普通纪念碑 13 层。
         # 若这一步进了 >12 层的房间，说明双选项选到了「大纪念碑·以默认模式进入」，立即退塔并判本次开启失败，
         # 绝不在普通模式里耗一整轮（007 轮次 3 就因此在瓦肯 13 层里空转了两小时）。
-        if is_wrong_monument_mode(self.hub.total_floors):
+        if is_wrong_monument_mode(self.hub.total_floors, self.hub.expected_floors):
             print(
                 f"[ModeCheck] 误进普通纪念碑模式（房间 {self.hub.last_floor_num} OF {self.hub.total_floors}，"
-                f"活动模式应为 {EVENT_MONUMENT_FLOORS} 层）→ 立即退塔，本次开启判失败并换下一座。"
+                f"本模式应为 {self.hub.expected_floors} 层）→ 立即退塔，本次开启判失败并换下一座。"
             )
             save_image_unicode(
                 self.hub.project_root / "logs" / "smoke" / "wrong_mode_entered.png",

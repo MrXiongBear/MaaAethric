@@ -1,0 +1,22 @@
+{
+  "mode_id": "event_monument_12f",
+  "display_name": "12 层活动纪念碑（全活动怪）",
+  "description": "MaaAethric v1.0 默认模式：左侧地点抽屉直达 4 座活动纪念碑，小地图石台 BFS 清怪 1~12 层，第 12 层最终头目后离开纪念碑。",
+  "expected_floors": 12,
+  "entry_card": "event_lower",
+  "clear_policy": "minimap_green_monsters",
+  "drawer_entry": true,
+  "cooldown_seconds": 3600,
+  "monument_order": [
+    "瓦肯纪念碑",
+    "以斯拉纪念碑",
+    "索尔纪念碑",
+    "狄蜜特纪念碑"
+  ],
+  "four_paths": [
+    "野兽之路",
+    "战士之路",
+    "法师之路",
+    "盗贼之路"
+  ]
+}

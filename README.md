@@ -4,16 +4,29 @@
 
 > **v1.0 稳定基线（2026-12-12）**：四座活动纪念碑可无人值守连转。平时挂机只需一行：
 > ```bat
-> E:\HoA_Monument_MAA\start.cmd
+> start.cmd
 > ```
 > 默认启用：左侧地点抽屉直达切碑（不再 8×12 盲扫）· 小地图石台 BFS 清怪 · 战后及时核图（消横跳）· 长按进战 3 次熔断 · 卡死熔断 · 阵亡跳过 · `Ctrl+C`/`STOP.txt` 优雅退出并清理进程。
+
+### 绿色便携版（免装 Python）
+
+发布包在 `dist\MaaAethric_v1.0_win64.zip`，解压到任意目录（路径别带空格更稳）双击 `start.cmd` 即可，包内自带精简 Python 3.12 运行时与 OCR 模型：
+
+```bat
+:: 解压后目录里直接跑（不需要装 Python / 不需要 pip install）
+start.cmd                 :: 无人值守挂机
+start.cmd --test-all      :: 12 组离线单测
+start.cmd --list-modes    :: 看有哪些玩法模式
+```
+
+可写数据（`logs\`、`state\`、`config\user.json`）由程序在解压目录内自动创建；升级发布包时整目录覆盖不会动 `config\user.json`。架构、各文件职责、新增模式要动哪些文件见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
 ## 一、目录结构
 
 ```text
-E:\HoA_Monument_MAA\
+MaaAethric\
 ├── config.json                     # 集中配置文件（ADB端口/冷却/召唤物阈值/宝箱优先级等，UTF-8无BOM）
 ├── main.py                         # 主入口（7阶段无人值守主循环 + 单模块测试套件）
 ├── start.cmd                       # Windows 一键启动脚本（纯 ASCII + CRLF + 无 BOM）
@@ -49,7 +62,7 @@ E:\HoA_Monument_MAA\
 ### 2. 一键启动无人值守挂机
 直接双击运行 `start.cmd`，或在终端执行：
 ```bat
-E:\HoA_Monument_MAA\start.cmd
+start.cmd
 ```
 脚本会自动通过 `MuMuManager.exe adb -v all` / `adb devices` 探测 MuMu 12 端口（优先 `127.0.0.1:16384`）并启动 7 阶段全自动循环。按 `Ctrl + C` 可随时安全停止，进度实时保存在 `state/` 中。
 
@@ -83,7 +96,7 @@ start.cmd --reset-state
 start.cmd --open-once 以斯拉纪念碑
 ```
 
-> **紧急优雅停机**：运行中按 `Ctrl + C`（0.2 秒非阻塞即时响应），或在根目录新建空文件 `E:\HoA_Monument_MAA\STOP.txt` 即可通知 MaaFramework 立即中断当前动作并安全保存状态退出。
+> **紧急优雅停机**：运行中按 `Ctrl + C`（0.2 秒非阻塞即时响应），或在程序目录新建空文件 `STOP.txt` 即可通知 MaaFramework 立即中断当前动作并安全保存状态退出。
 
 ---
 

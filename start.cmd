@@ -1,8 +1,12 @@
 @echo off
+rem MaaAethric v1.0 ???????????????? runtime????? .venv / python?
 setlocal
 cd /d "%~dp0"
 set "PYTHONUTF8=1"
-if exist ".venv\Scripts\python.exe" (
+set "PYTHONIOENCODING=utf-8"
+if exist "runtime\python.exe" (
+    "runtime\python.exe" main.py %*
+) else if exist ".venv\Scripts\python.exe" (
     ".venv\Scripts\python.exe" main.py %*
 ) else if exist "custom\.venv\Scripts\python.exe" (
     "custom\.venv\Scripts\python.exe" main.py %*

@@ -60,6 +60,7 @@ from custom.maa_custom import (
     register_all_custom_components,
 )
 from custom.mock_controller import MockScreenshotController
+from custom.modes import DEFAULT_MODE, apply_mode, describe_mode, list_modes, load_mode
 from custom.state_manager import StateManager, load_json_utf8
 from custom.vision_utils import (
     count_left_summon_bars,
@@ -84,16 +85,47 @@ from custom.vision_utils import (
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
+# 运行根目录：整目录搬迁/换机器后所有路径都基于它（011 路径相对化）
+BASE_DIR = PROJECT_ROOT
+# 单元测试样本图搜索顺序：发布包自带 → 开发机 logs/smoke 缓存 → 原始截图目录（仅开发机存在）
+SAMPLE_DIRS = (
+    BASE_DIR / "resource" / "samples",
+    BASE_DIR / "logs" / "smoke",
+    Path(r"F:\UserData\Pictures\Screenshots"),
+)
 DEFAULT_SCREENSHOTS_DIR = Path(r"F:\UserData\Pictures\Screenshots")
+
+
+def sample_path(name: str) -> Path:
+    """按 SAMPLE_DIRS 顺序找单元测试用的截图样本；找不到时抛出带搜索路径的报错。"""
+    for d in SAMPLE_DIRS:
+        p = d / name
+        if p.is_file():
+            return p
+    raise FileNotFoundError(
+        f"未找到测试样本 {name}（已搜索：{[str(d) for d in SAMPLE_DIRS]}）；"
+        "发布包应自带 resource/samples/ 下的样本"
+    )
+
+
+def sample_path_opt(name: str) -> Optional[Path]:
+    """可选样本：找不到返回 None（用于「有就测、没有就跳过」的断言）。"""
+    for d in SAMPLE_DIRS:
+        p = d / name
+        if p.is_file():
+            return p
+    return None
 
 
 class GracefulStopRequested(Exception):
     """由 Ctrl+C 或根目录 STOP.txt 触发的即时优雅停机信号。"""
 
 
-def load_config() -> dict[str, Any]:
-    cfg_path = PROJECT_ROOT / "config.json"
-    return load_json_utf8(cfg_path, {})
+def load_config(mode_id: str = "") -> dict[str, Any]:
+    """读 config.json → 合并 config/modes/<mode>.json → 合并 config/user.json 用户覆盖层。"""
+    cfg_path = BASE_DIR / "config.json"
+    raw = load_json_utf8(cfg_path, {})
+    return apply_mode(raw, BASE_DIR, mode_id or None)
 
 
 def read_image_unicode(path: Path | str) -> np.ndarray:
@@ -464,9 +496,9 @@ def run_test_combat(config: dict[str, Any]) -> bool:
     mock_ctrl = MockScreenshotController()
     _, _, tasker, hub = build_maa_engine(config, controller=mock_ctrl)
 
-    img_4s = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 123045.png")
-    img_3s = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 123310.png")
-    img_vic = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 123105.png")
+    img_4s = read_image_unicode(sample_path("屏幕截图 2026-12-10 123045.png"))
+    img_3s = read_image_unicode(sample_path("屏幕截图 2026-12-10 123310.png"))
+    img_vic = read_image_unicode(sample_path("屏幕截图 2026-12-10 123105.png"))
 
     s4 = count_left_summon_bars(img_4s)
     print(f"  [1] 4召唤物截图检测: summon_count={s4['summon_count']}, player_detected={s4['player_detected']}")
@@ -541,7 +573,7 @@ def run_test_chest(config: dict[str, Any]) -> bool:
     mock_ctrl = MockScreenshotController()
     _, _, tasker, hub = build_maa_engine(config, controller=mock_ctrl)
 
-    img_c1 = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 123111.png")
+    img_c1 = read_image_unicode(sample_path("屏幕截图 2026-12-10 123111.png"))
     mock_ctrl.set_image(img_c1)
     mock_ctrl.clear_events()
     tasker.post_task("TestChestSingleStep").wait()
@@ -554,7 +586,7 @@ def run_test_chest(config: dict[str, Any]) -> bool:
     assert abs(first_click.x - 555) <= 20
     assert 420 <= last_click.x <= 580 and 830 <= last_click.y <= 915
 
-    img_c2 = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 124139.png")
+    img_c2 = read_image_unicode(sample_path("屏幕截图 2026-12-10 124139.png"))
     mock_ctrl.set_image(img_c2)
     mock_ctrl.clear_events()
     tasker.post_task("TestChestSingleStep").wait()
@@ -607,14 +639,14 @@ def run_test_floor(config: dict[str, Any]) -> bool:
     mock_ctrl = MockScreenshotController()
     _, _, tasker, hub = build_maa_engine(config, controller=mock_ctrl)
 
-    img_f1 = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 122744.png")
-    img_f2 = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 123026.png")
-    img_f5 = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 123452.png")
-    img_mm_has = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 123032.png")
-    img_mm_clr = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 124152.png")
-    img_modal = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 121559.png")
-    img_ov = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 121550.png")
-    img_combat = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 123045.png")
+    img_f1 = read_image_unicode(sample_path("屏幕截图 2026-12-10 122744.png"))
+    img_f2 = read_image_unicode(sample_path("屏幕截图 2026-12-10 123026.png"))
+    img_f5 = read_image_unicode(sample_path("屏幕截图 2026-12-10 123452.png"))
+    img_mm_has = read_image_unicode(sample_path("屏幕截图 2026-12-10 123032.png"))
+    img_mm_clr = read_image_unicode(sample_path("屏幕截图 2026-12-10 124152.png"))
+    img_modal = read_image_unicode(sample_path("屏幕截图 2026-12-10 121559.png"))
+    img_ov = read_image_unicode(sample_path("屏幕截图 2026-12-10 121550.png"))
+    img_combat = read_image_unicode(sample_path("屏幕截图 2026-12-10 123045.png"))
 
     # 1. 验证十字方向键亮白 vs 暗灰
     d1 = detect_dpad_passable(img_f1, hub.templates_dir)
@@ -722,10 +754,10 @@ def run_test_boss(config: dict[str, Any]) -> bool:
     mock_ctrl = MockScreenshotController()
     _, _, tasker, hub = build_maa_engine(config, controller=mock_ctrl)
 
-    img_b_start = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 124157.png")
-    img_b_tag = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 124400.png")
-    img_b_conf = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 124528.png")
-    img_b_done = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 124544.png")
+    img_b_start = read_image_unicode(sample_path("屏幕截图 2026-12-10 124157.png"))
+    img_b_tag = read_image_unicode(sample_path("屏幕截图 2026-12-10 124400.png"))
+    img_b_conf = read_image_unicode(sample_path("屏幕截图 2026-12-10 124528.png"))
+    img_b_done = read_image_unicode(sample_path("屏幕截图 2026-12-10 124544.png"))
 
     mock_ctrl.set_image(img_b_start)
     mock_ctrl.clear_events()
@@ -793,8 +825,8 @@ def run_test_press_confirm(config: dict[str, Any]) -> bool:
     mock_ctrl = MockScreenshotController()
     _, _, tasker, hub = build_maa_engine(config, controller=mock_ctrl)
 
-    img_guardian = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 233429.png")
-    img_room2 = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 233423.png")
+    img_guardian = read_image_unicode(sample_path("屏幕截图 2026-12-10 233429.png"))
+    img_room2 = read_image_unicode(sample_path("屏幕截图 2026-12-10 233423.png"))
 
     # [1] 绿色「长按进入战斗」确认页必须被认作纪念碑关卡内部，而不是大地图进门双选项弹窗
     mock_ctrl.set_image(img_guardian)
@@ -842,8 +874,8 @@ def run_test_press_confirm(config: dict[str, Any]) -> bool:
     )
 
     # [5] 「击倒头目!」守卫战战利品结算页（镇守者打完必经页）必须能点绿色「继续」回到房间
-    loot_path = PROJECT_ROOT / "logs" / "smoke" / "sample_boss_loot.png"
-    if loot_path.exists():
+    loot_path = sample_path_opt("sample_boss_loot.png")
+    if loot_path is not None:
         img_loot = read_image_unicode(loot_path)
         mock_ctrl.set_image(img_loot)
         _, loot_info = inspect_live_screen(tasker, mock_ctrl, hub)
@@ -860,8 +892,8 @@ def run_test_press_confirm(config: dict[str, Any]) -> bool:
         print(f"  [5] 跳过「击倒头目!」战利品结算页断言：缺少样本 {loot_path}")
 
     # [6] 怪物名占两行时「胜利!」标题下移到 y≈235 的结算页，也必须能点继续（否则打完卡死）
-    vic_low = PROJECT_ROOT / "logs" / "smoke" / "sample_victory_low.png"
-    if vic_low.exists():
+    vic_low = sample_path_opt("sample_victory_low.png")
+    if vic_low is not None:
         mock_ctrl.set_image(read_image_unicode(vic_low))
         mock_ctrl.clear_events()
         job6 = tasker.post_task("TestCombatSingleStep").wait()
@@ -871,8 +903,8 @@ def run_test_press_confirm(config: dict[str, Any]) -> bool:
     else:
         print(f"  [6] 跳过低位置「胜利!」断言：缺少样本 {vic_low}")
 
-    vic_perseus = PROJECT_ROOT / "logs" / "smoke" / "sample_victory_perseus.png"
-    if vic_perseus.exists():
+    vic_perseus = sample_path_opt("sample_victory_perseus.png")
+    if vic_perseus is not None:
         mock_ctrl.set_image(read_image_unicode(vic_perseus))
         mock_ctrl.clear_events()
         job7 = tasker.post_task("TestCombatSingleStep").wait()
@@ -880,8 +912,8 @@ def run_test_press_confirm(config: dict[str, Any]) -> bool:
         assert job7.succeeded and clicks7, "y≈385「获得战利品:」低位胜利结算页未被识别"
         print(f"  [7] y≈385 低位战利品「胜利!」结算页: 点击「继续」=({clicks7[-1].x},{clicks7[-1].y}) [PASS]")
 
-    vic_anguish = PROJECT_ROOT / "logs" / "smoke" / "sample_victory_anguish_gear.png"
-    if vic_anguish.exists():
+    vic_anguish = sample_path_opt("sample_victory_anguish_gear.png")
+    if vic_anguish is not None:
         mock_ctrl.set_image(read_image_unicode(vic_anguish))
         _, ang_info = inspect_live_screen(tasker, mock_ctrl, hub)
         assert ang_info["screen"] == "combat" and ang_info["sub_state"] == "victory", ang_info
@@ -904,10 +936,10 @@ def run_test_nav(config: dict[str, Any]) -> bool:
     _, _, tasker, hub = build_maa_engine(config, controller=mock_ctrl)
     smoke = PROJECT_ROOT / "logs" / "smoke"
 
-    before_move = read_image_unicode(smoke / "nav_move_before.png")
-    after_move = read_image_unicode(smoke / "nav_move_after.png")
-    before_still = read_image_unicode(smoke / "nav_still_before.png")
-    after_still = read_image_unicode(smoke / "nav_still_after.png")
+    before_move = read_image_unicode(sample_path("nav_move_before.png"))
+    after_move = read_image_unicode(sample_path("nav_move_after.png"))
+    before_still = read_image_unicode(sample_path("nav_still_before.png"))
+    after_still = read_image_unicode(sample_path("nav_still_after.png"))
 
     # [1] 真实跨格：背景石砖整体平移必须判 moved=True
     m_move = detect_background_shift(before_move, after_move, "up")
@@ -942,7 +974,7 @@ def run_test_nav(config: dict[str, Any]) -> bool:
     assert m_lit["moved"] is False, m_lit
 
     # [4] 小地图存档 A（瓦肯 房间 2，6 只绿边怪）：玩家坐标 / 怪物坐标 / 最近目标方位
-    img_mm_a = ensure_720p(read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 123032.png"))
+    img_mm_a = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 123032.png")))
     nav_a = parse_minimap_navigation(img_mm_a, hub.templates_dir)
     assert nav_a["player"] is not None, nav_a
     assert abs(nav_a["player"][0] - 252) <= 14 and abs(nav_a["player"][1] - 936) <= 14, nav_a["player"]
@@ -957,7 +989,7 @@ def run_test_nav(config: dict[str, Any]) -> bool:
     )
 
     # [5] 小地图存档 B（狄蜜特 房间 2，4 只绿边怪）：最近怪正上方 -> 首选 up
-    img_mm_b = ensure_720p(read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 233419.png"))
+    img_mm_b = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 233419.png")))
     nav_b = parse_minimap_navigation(img_mm_b, hub.templates_dir)
     assert nav_b["player"] is not None and nav_b["monster_count"] == 4, nav_b
     assert abs(nav_b["player"][0] - 343) <= 14 and abs(nav_b["player"][1] - 772) <= 14, nav_b["player"]
@@ -969,7 +1001,7 @@ def run_test_nav(config: dict[str, Any]) -> bool:
     )
 
     # [6] 小地图存档 C（0 残怪）：必须识别为已清空且仍能定位玩家
-    img_mm_c = ensure_720p(read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 124152.png"))
+    img_mm_c = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 124152.png")))
     nav_c = parse_minimap_navigation(img_mm_c, hub.templates_dir)
     assert nav_c["has_remaining"] is False and nav_c["monster_count"] == 0, nav_c
     assert nav_c["player"] is not None and nav_c["nearest"] is None, nav_c
@@ -1073,7 +1105,7 @@ def run_test_nav(config: dict[str, Any]) -> bool:
     )
 
     # [12] 「离开纪念碑」二次确认框必须被识别并点「确认」，避免卡在弹窗里空点
-    confirm_sample = read_image_unicode(smoke / "sample_leave_confirm.png")
+    confirm_sample = read_image_unicode(sample_path("sample_leave_confirm.png"))
     assert has_leave_confirm(confirm_sample, hub.templates_dir)["found"] is True
     assert has_leave_confirm(room_frame, hub.templates_dir)["found"] is False
     mock_ctrl.set_image(confirm_sample)
@@ -1147,7 +1179,7 @@ def run_test_platform_graph(config: dict[str, Any]) -> bool:
     smoke = PROJECT_ROOT / "logs" / "smoke"
 
     # [1] 真实小地图 123032（瓦肯 房间 2，7 块离散石台，玩家在底部 P6，6 只绿边怪在 P0..P5）
-    img_123032 = ensure_720p(read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 123032.png"))
+    img_123032 = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 123032.png")))
     g_123032 = extract_minimap_platform_graph(img_123032, hub.templates_dir)
     assert g_123032["platform_count"] == 7, f"123032 石台数应为 7，实际 {g_123032['platform_count']}"
     assert g_123032["player_platform_id"] == 6, f"123032 玩家应在底部石台 P6，实际 {g_123032['player_platform_id']}"
@@ -1160,7 +1192,7 @@ def run_test_platform_graph(config: dict[str, Any]) -> bool:
     )
 
     # [2] 真实小地图 233419（狄蜜特 房间 2，6 块离散石台，玩家与上方怪同在 P1，其余 3 怪在 P0/P2/P3）
-    img_233419 = ensure_720p(read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 233419.png"))
+    img_233419 = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 233419.png")))
     g_233419 = extract_minimap_platform_graph(img_233419, hub.templates_dir)
     assert g_233419["platform_count"] == 6, f"233419 石台数应为 6，实际 {g_233419['platform_count']}"
     assert g_233419["player_platform_id"] == 1, f"233419 玩家应在 P1，实际 {g_233419['player_platform_id']}"
@@ -1173,7 +1205,7 @@ def run_test_platform_graph(config: dict[str, Any]) -> bool:
 
     # [3] 真实小地图 08_floor3_one_monster_left.png（索尔 房间 3，7 块石台，玩家在 P6，最后 1 只绿边怪在 P4）
     outbox_f3 = Path(r"G:\我的云端硬盘\DSH_Bridge\outbox\screenshots_hoa_nav_002\08_floor3_one_monster_left.png")
-    sample_f3 = outbox_f3 if outbox_f3.exists() else (smoke / "sample_floor3_one_monster_left.png")
+    sample_f3 = outbox_f3 if outbox_f3.exists() else sample_path("sample_floor3_one_monster_left.png")
     img_f3 = ensure_720p(read_image_unicode(sample_f3))
     nav_f3 = parse_minimap_navigation(img_f3, hub.templates_dir)
     assert nav_f3["platform_count"] == 7, f"房间3石台数应为 7，实际 {nav_f3['platform_count']}"
@@ -1234,8 +1266,8 @@ def run_test_platform_graph(config: dict[str, Any]) -> bool:
 
     # [5] 6 帧历史非零净位移回弹拦截 + 双联石台南侧 y>700「镇守者」识别
     act = ExploreNormalFloorAct(hub)
-    frame_origin = read_image_unicode(smoke / "nav_move_before.png")
-    frame_mid = read_image_unicode(smoke / "nav_move_after.png")
+    frame_origin = read_image_unicode(sample_path("nav_move_before.png"))
+    frame_mid = read_image_unicode(sample_path("nav_move_after.png"))
     frame_third = cv2.flip(frame_mid, 1)
     hub.sync_floor(3, 12)
     hub.navigator.sync_from_minimap_graph(nav_f3)
@@ -1251,8 +1283,8 @@ def run_test_platform_graph(config: dict[str, Any]) -> bool:
     assert hub.relocalize_pending is True, "石台模式下触发 6 帧回弹必须立即请求小地图权威校偏"
     assert hub.navigator.steps_taken < steps_before_bounce, "6 帧回弹应拦截并回退幻影步数"
 
-    south_sample = smoke / "sample_south_guardian.png"
-    if south_sample.exists():
+    south_sample = sample_path_opt("sample_south_guardian.png")
+    if south_sample is not None:
         img_south = read_image_unicode(south_sample)
         hub.sync_floor(2, 12)
         hub.relocalize_pending = False
@@ -1267,8 +1299,8 @@ def run_test_platform_graph(config: dict[str, Any]) -> bool:
             f"  [5] 6帧回弹拦截与双联石台南侧标签识别: 南侧镇守者点击=({south_clicks[0].x},{south_clicks[0].y}) [PASS]"
         )
 
-    se_sample = smoke / "sample_l_shape_southeast_guardian.png"
-    if se_sample.exists():
+    se_sample = sample_path_opt("sample_l_shape_southeast_guardian.png")
+    if se_sample is not None:
         img_se = read_image_unicode(se_sample)
         hub.sync_floor(10, 12)
         hub.relocalize_pending = False
@@ -1311,7 +1343,7 @@ def run_test_fix11_speed(config: dict[str, Any]) -> bool:
     print("  [a1] 楼层纠偏纯函数: 镇守者/开启之门->11、真选路房->1、已知第7层->7 [PASS]")
 
     # 用真实房间 11 截图 + 覆盖真实房间 1 标题带，模拟 OCR 把 11 读成 1
-    img_room11_fake1 = ensure_720p(read_image_unicode(smoke / "sample_room11_as_room1.png"))
+    img_room11_fake1 = ensure_720p(read_image_unicode(sample_path("sample_room11_as_room1.png")))
     fake_items = [
         ("房间 1 OF 12", [300, 55, 140, 32], 0.95),
         ("镇守者", [330, 240, 130, 56], 0.93),
@@ -1329,7 +1361,7 @@ def run_test_fix11_speed(config: dict[str, Any]) -> bool:
     print(f"  [a3] 管线: HandleFloor1ChoosePath 未命中，楼层纠正为 {hub.last_floor_num} [PASS]")
 
     # 真正的第 1 层样本必须仍能正常选路（零回归）
-    img_room1 = ensure_720p(read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 122744.png"))
+    img_room1 = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 122744.png")))
     mock_ctrl.set_image(img_room1)
     mock_ctrl.clear_events()
     hub.last_floor_num = 0
@@ -1345,10 +1377,10 @@ def run_test_fix11_speed(config: dict[str, Any]) -> bool:
     assert player_score_accepted(0.44) is False
     assert player_score_accepted(0.45) is True
     assert player_score_accepted(0.495) is True, "实机房间 11 的 score=0.495 必须被接受"
-    img_mm11 = ensure_720p(read_image_unicode(smoke / "sample_minimap_floor11.png"))
+    img_mm11 = ensure_720p(read_image_unicode(sample_path("sample_minimap_floor11.png")))
     det11 = detect_minimap_player(img_mm11, hub.templates_dir)
     assert det11["player"] is not None and det11["score"] >= 0.45, det11
-    img_room11 = ensure_720p(read_image_unicode(smoke / "sample_room11_live.png"))
+    img_room11 = ensure_720p(read_image_unicode(sample_path("sample_room11_live.png")))
     det_room = detect_minimap_player(img_room11, hub.templates_dir)
     assert det_room["player"] is None, f"普通房间画面不得误报玩家: {det_room}"
     print(
@@ -1381,7 +1413,7 @@ def run_test_fix11_speed(config: dict[str, Any]) -> bool:
         call_count["n"] += 1
         return orig_count(image)
 
-    img_combat = ensure_720p(read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 123045.png"))
+    img_combat = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 123045.png")))
     maa_mod.count_left_summon_bars = _counting
     try:
         hub.reset_battle_state()
@@ -1407,7 +1439,7 @@ def run_test_fix11_speed(config: dict[str, Any]) -> bool:
         f"后续回合 {second_calls} 次（直接点击） [PASS]"
     )
 
-    img_confirm = ensure_720p(read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 233429.png"))
+    img_confirm = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 233429.png")))
     hub.reset_battle_state()
     hub.verified_summon_count = -1
     mock_ctrl.set_image(img_confirm)
@@ -1820,12 +1852,12 @@ def run_test_009(config: dict[str, Any]) -> bool:
         44.4 < MINIMAP_MONSTER_MERGE_PX < 116.4
     ), f"合并半径 {MINIMAP_MONSTER_MERGE_PX}px 必须落在同怪碎片 44.4px 与真怪最近 116.4px 之间"
     img_6 = ensure_720p(
-        read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 123032.png")
+        read_image_unicode(sample_path("屏幕截图 2026-12-10 123032.png"))
     )
     img_4 = ensure_720p(
-        read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 233419.png")
+        read_image_unicode(sample_path("屏幕截图 2026-12-10 233419.png"))
     )
-    img_5 = ensure_720p(read_image_unicode(PROJECT_ROOT / "logs" / "smoke" / "sample_minimap_floor11.png"))
+    img_5 = ensure_720p(read_image_unicode(sample_path("sample_minimap_floor11.png")))
     got_6 = detect_minimap_green_monsters(img_6)
     got_4 = detect_minimap_green_monsters(img_4)
     got_5 = detect_minimap_green_monsters(img_5)
@@ -1858,10 +1890,10 @@ def run_test_009(config: dict[str, Any]) -> bool:
     act = ExploreNormalFloorAct(hub)
     nav = hub.navigator
     nav.reset(2)
-    room_frame = ensure_720p(read_image_unicode(PROJECT_ROOT / "logs" / "smoke" / "nav_still_before.png"))
+    room_frame = ensure_720p(read_image_unicode(sample_path("nav_still_before.png")))
     # 合成「同层清完怪」的小地图帧：把 123032 的绿描边整块 inpaint 掉，石台与玩家位置不变
     cleared_frame = ensure_720p(
-        read_image_unicode(PROJECT_ROOT / "logs" / "smoke" / "009" / "synth_floor_cleared.png")
+        read_image_unicode(sample_path("synth_floor_cleared.png"))
     )
     assert detect_minimap_green_monsters(cleared_frame)["green_pixels"] == 0
 
@@ -1914,8 +1946,8 @@ def run_test_010(config: dict[str, Any]) -> bool:
 
     mock_ctrl = MockScreenshotController()
     _, _, tasker, hub = build_maa_engine(config, controller=mock_ctrl)
-    img_confirm = read_image_unicode(DEFAULT_SCREENSHOTS_DIR / "屏幕截图 2026-12-10 233429.png")
-    img_combat = read_image_unicode(PROJECT_ROOT / "logs" / "smoke" / "ut_combat_2summons.png")
+    img_confirm = read_image_unicode(sample_path("屏幕截图 2026-12-10 233429.png"))
+    img_combat = read_image_unicode(sample_path("ut_combat_2summons.png"))
 
     # [2] 长按其实已生效、画面已是战斗指令面板：绝不再补按（009 run2 第 5 层在这里连按 42 次）
     hub.press_to_fight_not_ready_streak = 2
@@ -2018,7 +2050,7 @@ def run_test_010(config: dict[str, Any]) -> bool:
     print(f"  [7b] 抽屉报 42 分钟 -> 本地计时器回写后剩余 {rem_now / 60:.1f} 分钟 [PASS]")
 
     # [8] 单卡「大纪念碑 + 继续」面板（刷新窗口未走完）：必须点「继续」，绝不盲目长按空白处
-    single_card = read_image_unicode(PROJECT_ROOT / "logs" / "smoke" / "sample_modal_single_card.png")
+    single_card = read_image_unicode(sample_path("sample_modal_single_card.png"))
     mock_ctrl.set_image(single_card)
     mock_ctrl.clear_events()
     job_card = tasker.post_task("TestSelectEventCard").wait()
@@ -2029,6 +2061,44 @@ def run_test_010(config: dict[str, Any]) -> bool:
     assert not lps, f"单卡面板无「长按进入」，不得盲目长按: {lps}"
     print(
         f"  [8] 单卡「大纪念碑」面板: 点「继续」{resume_clicks[0]}，0 次盲目长按 [PASS]"
+    )
+
+    # [9] 模式层：默认模式参数、必填键校验、user.json 覆盖、坏模式拒绝启动
+    from custom.modes import DEFAULT_MODE, apply_mode, list_modes, load_mode
+
+    assert DEFAULT_MODE == "event_monument_12f", DEFAULT_MODE
+    assert "event_monument_12f" in list_modes(BASE_DIR), list_modes(BASE_DIR)
+    mode = load_mode(BASE_DIR)
+    assert mode["expected_floors"] == 12, mode
+    assert mode["entry_card"] == "event_lower" and mode["clear_policy"] == "minimap_green_monsters", mode
+    assert len(mode["monument_order"]) == 4 and len(mode["four_paths"]) == 4, mode
+    applied = apply_mode({}, BASE_DIR)
+    assert applied["mode_id"] == "event_monument_12f", applied.get("mode_id")
+    assert applied["monument"]["monument_order"] == mode["monument_order"], applied["monument"]
+    assert hub.expected_floors == 12 and hub.total_floors == 12, (hub.expected_floors, hub.total_floors)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_root = Path(tmpdir)
+        (tmp_root / "config" / "modes").mkdir(parents=True)
+        (tmp_root / "config" / "modes" / "event_monument_12f.json").write_text(
+            json.dumps(mode, ensure_ascii=False), encoding="utf-8"
+        )
+        (tmp_root / "config" / "modes" / "bad.json").write_text(
+            json.dumps({"mode_id": "bad", "expected_floors": 12}), encoding="utf-8"
+        )
+        try:
+            load_mode(tmp_root, "bad")
+            raise AssertionError("缺必填键的模式必须拒绝加载")
+        except ValueError as exc:
+            assert "缺少必填键" in str(exc), exc
+        (tmp_root / "config" / "user.json").write_text(
+            json.dumps({"monument": {"monument_order": ["测试碑A"]}}, ensure_ascii=False), encoding="utf-8"
+        )
+        overridden = apply_mode({}, tmp_root)
+        assert overridden["monument"]["monument_order"] == ["测试碑A"], overridden["monument"]
+    print(
+        f"  [9] 模式层：默认 {mode['mode_id']} 层数={mode['expected_floors']} 碑数={len(mode['monument_order'])}；"
+        "缺键拒绝加载、user.json 可覆盖 [PASS]"
     )
 
     print("========== [TEST-010] 全部断言通过！ ==========\n")
@@ -2410,10 +2480,10 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
                     # 断点续打也必须是活动模式：13 层是普通纪念碑（大纪念碑·默认模式），
                     # 在里面清完既耗掉整个窗口、又会被 11/13 的标题字形误读拖死（008 实测空转 2 小时）
                     cur_floor = cur_info.get("floor") or (0, 0)
-                    if cur_floor[1] and cur_floor[1] > EVENT_MONUMENT_FLOORS:
+                    if cur_floor[1] and cur_floor[1] > hub.expected_floors:
                         print(
                             f"[Phase 2-6][ModeCheck] 当前在 {cur_floor[1]} 层普通纪念碑内"
-                            f"（活动模式应为 {EVENT_MONUMENT_FLOORS} 层），立即退塔并记为失败，换下一座。"
+                            f"（活动模式应为 {hub.expected_floors} 层），立即退塔并记为失败，换下一座。"
                         )
                         if cur_m:
                             hub.state.mark_monument_failed(cur_m)
@@ -2474,11 +2544,11 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
                 entered_slots_this_round += 1
                 _, slot_info = inspect_live_screen(tasker, ctrl, hub)
                 slot_floor = slot_info.get("floor") or (0, 0)
-                if slot_floor[1] and slot_floor[1] > EVENT_MONUMENT_FLOORS:
+                if slot_floor[1] and slot_floor[1] > hub.expected_floors:
                     slot_m = hub.state.round_state.get("current_monument")
                     print(
                         f"[Phase 2-6][ModeCheck] 日常槽位进成了 {slot_floor[1]} 层普通纪念碑"
-                        f"（活动模式应为 {EVENT_MONUMENT_FLOORS} 层），立即退塔并记为失败，换下一座。"
+                        f"（活动模式应为 {hub.expected_floors} 层），立即退塔并记为失败，换下一座。"
                     )
                     if slot_m:
                         hub.state.mark_monument_failed(slot_m)
@@ -2608,9 +2678,35 @@ def main() -> int:
         action="store_true",
         help="运行长按进战 3 次熔断（已是战斗面板不补按 / 熔断期内不再识别）测试",
     )
+    parser.add_argument(
+        "--mode",
+        type=str,
+        default="",
+        metavar="MODE_ID",
+        help=f"选择玩法模式（配置文件在 config/modes/<MODE_ID>.json，默认 {DEFAULT_MODE}）；"
+        "不带该参数时行为与 v1.0 完全一致",
+    )
+    parser.add_argument(
+        "--list-modes",
+        action="store_true",
+        help="列出 config/modes/ 下所有可用模式后退出",
+    )
 
     args = parser.parse_args()
-    config = load_config()
+    if args.list_modes:
+        print(f"可用模式（默认 {DEFAULT_MODE}）：")
+        for mid in list_modes(BASE_DIR):
+            try:
+                m = load_mode(BASE_DIR, mid)
+                print(f"  - {mid}: {m.get('display_name', '')} 层数={m.get('expected_floors')}")
+            except Exception as exc:  # noqa: BLE001
+                print(f"  - {mid}: 配置有误 -> {exc}")
+        return 0
+    try:
+        config = load_config(args.mode)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[Mode] 模式加载失败：{exc}")
+        return 2
 
     ran_any_test = False
     if args.test_combat or args.test_all:
