@@ -200,6 +200,18 @@
     "pre_delay": 0,
     "rate_limit": 0
   },
+  "TestSelectEventCard": {
+    "recognition": "DirectHit",
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "SelectEventCardAndOpenAct"
+      }
+    },
+    "next": [],
+    "pre_delay": 0,
+    "rate_limit": 0
+  },
   "TestEntryRoomAnyFloor": {
     "recognition": {
       "type": "Custom",

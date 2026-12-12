@@ -42,6 +42,8 @@ from maa.toolkit import Toolkit
 from custom.floor_navigator import FloorNavigator
 from custom.maa_custom import (
     CombatRerollEscapeAct,
+    CARD_SELECT_RETRY_OFFSET_PX,
+    EVENT_MONUMENT_FLOORS,
     ExploreNormalFloorAct,
     PressToFightConfirmAct,
     RuntimeHub,
@@ -1973,6 +1975,47 @@ def run_test_010(config: dict[str, Any]) -> bool:
     hub.press_to_fight_not_ready_streak = 0
     print(f"  [5] 抑制到期后恢复识别：长按 ({lp_resume[0].x},{lp_resume[0].y}) {lp_resume[0].duration}ms [PASS]")
 
+    # [6] 双选项卡片落点：开启失败重试时下移，且不越出面板底部
+    from custom.maa_custom import CARD_SELECT_RETRY_OFFSET_PX, apply_card_select_offset
+
+    assert CARD_SELECT_RETRY_OFFSET_PX == 90, CARD_SELECT_RETRY_OFFSET_PX
+    assert apply_card_select_offset(880) == 880
+    assert apply_card_select_offset(880, offset_px=CARD_SELECT_RETRY_OFFSET_PX) == 970, "重试必须下移落到活动卡"
+    assert apply_card_select_offset(880, attempt=1) == 910
+    assert apply_card_select_offset(980, offset_px=CARD_SELECT_RETRY_OFFSET_PX) == 990, "不得越过面板底部"
+    assert apply_card_select_offset(700, offset_px=-90) == 740, "不得高于面板顶部"
+    print("  [6] 卡片落点 880 -> 重试 970（钳制 740..990），首次开启不受影响 [PASS]")
+
+    # [7] 门前浮窗配对：碑名必须和「点击进入」在同一块浮窗里，右侧活动挂件上的碑名不算
+    from custom.maa_custom import pick_floating_tag_center
+
+    def ocr(text: str, x: int, y: int, w: int = 120, h: int = 40) -> tuple[str, list[int], float]:
+        return (text, [x, y, w, h], 0.95)
+
+    at_vulcan = [ocr("瓦肯纪念碑", 240, 60), ocr("点击进入", 300, 108)]
+    assert pick_floating_tag_center(at_vulcan, "瓦肯") == (360, 128), pick_floating_tag_center(at_vulcan, "瓦肯")
+    # 站在狄蜜特门前，但右侧挂件印着「瓦肯纪...」：旧实现会误判已到瓦肯门前
+    wrong_door = [ocr("瓦肯纪...", 600, 400), ocr("狄蜜特纪念碑", 240, 60), ocr("点击进入", 300, 108)]
+    assert pick_floating_tag_center(wrong_door, "瓦肯") is None, "右侧挂件的碑名不得当成门前浮窗"
+    assert pick_floating_tag_center(wrong_door, "狄蜜特") == (360, 128)
+    assert pick_floating_tag_center(at_vulcan, "以斯拉") is None
+    assert pick_floating_tag_center(at_vulcan, "") is None
+    print("  [7] 门前浮窗配对：错碑名 + 远处「点击进入」不再误判已到门前 [PASS]")
+
+    # [8] 单卡「大纪念碑 + 继续」面板（刷新窗口未走完）：必须点「继续」，绝不盲目长按空白处
+    single_card = read_image_unicode(PROJECT_ROOT / "logs" / "smoke" / "sample_modal_single_card.png")
+    mock_ctrl.set_image(single_card)
+    mock_ctrl.clear_events()
+    job_card = tasker.post_task("TestSelectEventCard").wait()
+    clicks = [(ev.x, ev.y) for ev in mock_ctrl.events if ev.kind == "click"]
+    lps = [ev for ev in mock_ctrl.events if ev.kind == "long_press"]
+    resume_clicks = [(x, y) for x, y in clicks if 480 <= x <= 700 and 600 <= y <= 780]
+    assert resume_clicks, f"单卡面板未点「继续」: {clicks}"
+    assert not lps, f"单卡面板无「长按进入」，不得盲目长按: {lps}"
+    print(
+        f"  [8] 单卡「大纪念碑」面板: 点「继续」{resume_clicks[0]}，0 次盲目长按 [PASS]"
+    )
+
     print("========== [TEST-010] 全部断言通过！ ==========\n")
     return True
 
@@ -2292,26 +2335,48 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
 
                 rem = hub.state.get_remaining_cooldown(m_name)
                 if rem > 0:
-                    print(f"[Phase 1] {m_name} 尚在独立冷却中 (剩余 {int(rem)}s)，等待就绪...")
-                    while hub.state.get_remaining_cooldown(m_name) > 0:
-                        sys.stdout.write(f"\r[Cooldown] {hub.state.format_cooldown_line()}   ")
-                        sys.stdout.flush()
-                        interruptible_sleep(2.0, hub, tasker)
-                    print()
+                    # 一座还在冷却就把整轮卡在原地（实测白等 25 分钟，期间别的碑明明能打）。
+                    # 改为本轮跳过，交给 Phase 7 等到最早到期后开下一轮。
+                    print(
+                        f"[Phase 1] {m_name} 尚在独立冷却中 (剩余 {int(rem)}s)，本轮先跳过；"
+                        f"Phase 7 会等到最早到期再开下一轮。当前 {hub.state.format_cooldown_line()}"
+                    )
+                    continue
 
                 print(f"\n[Phase 1] >>> 前往开启纪念碑: {m_name} <<<")
                 hub.target_monument_to_open = m_name
-                ok, _ = run_task_interruptible(tasker, hub, "OpenSingleMonument")
-                if ok:
-                    opened_this_round += 1
-                else:
-                    print(f"[Phase 1] {m_name} 本次未能完成开启，安全复位大地图后继续下一座。")
+                # 开启失败（误进 13 层普通模式 / 门前浮窗没扫到）时换一个卡片落点重试一次，
+                # 而不是整座碑直接跳过一整轮（2026-12-12 010 首轮：瓦肯、以斯拉就这样被白扔）
+                hub.card_select_offset_px = 0
+                hub.drawer_cooldown_hit = False
+                ok = False
+                entered_level = False
+                for open_try in range(2):
+                    ok, _ = run_task_interruptible(tasker, hub, "OpenSingleMonument")
+                    if ok:
+                        opened_this_round += 1
+                        break
+                    if hub.drawer_cooldown_hit:
+                        print(f"[Phase 1] {m_name} 抽屉显示仍在冷却，本次不再重试。")
+                        break
                     guard_state = recover_to_clean_overworld(tasker, ctrl, hub)
                     if guard_state == "failed":
                         return f"{m_name} 开启失败后连续多次点击关闭仍无法退回干净大地图（防乱点熔断）"
                     if guard_state == "in_level":
                         print(f"[Phase 1] {m_name} 开启后角色已进入关卡内部，转入 Phase 2 断点续打。")
+                        entered_level = True
                         break
+                    if open_try == 0:
+                        hub.card_select_offset_px = CARD_SELECT_RETRY_OFFSET_PX
+                        print(
+                            f"[Phase 1] {m_name} 第 1 次开启失败，卡片落点下移 "
+                            f"{CARD_SELECT_RETRY_OFFSET_PX}px 重试一次..."
+                        )
+                hub.card_select_offset_px = 0
+                if ok is False and not entered_level:
+                    print(f"[Phase 1] {m_name} 两次开启均未成功，安全复位大地图后继续下一座。")
+                if entered_level:
+                    break
 
             hub.state.set_phase("clearing")
 
@@ -2327,6 +2392,20 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
                 _, cur_info = inspect_live_screen(tasker, ctrl, hub)
                 if cur_info["screen"] in ("combat", "monument_room"):
                     cur_m = hub.state.round_state.get("current_monument")
+                    # 断点续打也必须是活动模式：13 层是普通纪念碑（大纪念碑·默认模式），
+                    # 在里面清完既耗掉整个窗口、又会被 11/13 的标题字形误读拖死（008 实测空转 2 小时）
+                    cur_floor = cur_info.get("floor") or (0, 0)
+                    if cur_floor[1] and cur_floor[1] > EVENT_MONUMENT_FLOORS:
+                        print(
+                            f"[Phase 2-6][ModeCheck] 当前在 {cur_floor[1]} 层普通纪念碑内"
+                            f"（活动模式应为 {EVENT_MONUMENT_FLOORS} 层），立即退塔并记为失败，换下一座。"
+                        )
+                        if cur_m:
+                            hub.state.mark_monument_failed(cur_m)
+                        exit_monument_room(ctrl, hub)
+                        hub.state.set_current_monument(None)
+                        recover_to_clean_overworld(tasker, ctrl, hub)
+                        continue
                     if cur_m and hub.state.is_monument_done_or_skipped(cur_m):
                         # ITEM-2：阵亡/失败过的碑绝不再「直接继续攻略」，强制退塔后换下一座
                         print(
@@ -2378,6 +2457,20 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
                     break
 
                 entered_slots_this_round += 1
+                _, slot_info = inspect_live_screen(tasker, ctrl, hub)
+                slot_floor = slot_info.get("floor") or (0, 0)
+                if slot_floor[1] and slot_floor[1] > EVENT_MONUMENT_FLOORS:
+                    slot_m = hub.state.round_state.get("current_monument")
+                    print(
+                        f"[Phase 2-6][ModeCheck] 日常槽位进成了 {slot_floor[1]} 层普通纪念碑"
+                        f"（活动模式应为 {EVENT_MONUMENT_FLOORS} 层），立即退塔并记为失败，换下一座。"
+                    )
+                    if slot_m:
+                        hub.state.mark_monument_failed(slot_m)
+                    exit_monument_room(ctrl, hub)
+                    hub.state.set_current_monument(None)
+                    recover_to_clean_overworld(tasker, ctrl, hub)
+                    continue
                 print("[Phase 3-6] >>> 开始攻略当前纪念碑 (1~12层) <<<")
                 run_task_interruptible(tasker, hub, "ClearActiveMonument")
 

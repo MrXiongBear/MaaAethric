@@ -299,6 +299,10 @@ class RuntimeHub:
         self.press_to_fight_suppress_sec: float = PRESS_TO_FIGHT_SUPPRESS_SEC
         # 长按后等技能栏的上限（秒）；离线 mock 下 wait_for_combat_panel 会立即返回
         self.press_to_fight_wait_s: float = 2.2
+        # 双选项面板卡片落点的额外下移量（开启失败重试时由主循环临时设置）
+        self.card_select_offset_px: int = 0
+        # 本次旅行是否被抽屉判为「冷却中」（用于跳过 8x12 栅格扫描兜底）
+        self.drawer_cooldown_hit: bool = False
         self.floor_step_overflow_handled: bool = False
         self.stagnant_relocalize_count: int = 0
         # 石台 BFS 连续给不出方向的次数（>=3 时退化为格子级探索，避免开图死循环）
@@ -940,6 +944,8 @@ EVENT_MONUMENT_FLOORS: int = 12
 PRESS_TO_FIGHT_MAX_NOT_READY: int = 3
 # 熔断后抑制「长按进入战斗」识别器的时长（秒）：让战斗/胜利/房间节点接管画面
 PRESS_TO_FIGHT_SUPPRESS_SEC: float = 8.0
+# 双选项面板开启失败（如误进 13 层普通模式）后重试时，卡片落点下移的像素数
+CARD_SELECT_RETRY_OFFSET_PX: int = 90
 
 
 def is_wrong_monument_mode(total_floors: int) -> bool:
@@ -966,6 +972,41 @@ def apply_total_floors_lock(tot_f: int, locked_total: int, known_floor: int) -> 
     if known_floor > 0 and locked_total >= 2 and tot_f != locked_total:
         return locked_total, True
     return tot_f, False
+
+
+def apply_card_select_offset(card_y: int, attempt: int = 0, offset_px: int = 0) -> int:
+    """双选项面板卡片落点：基准 y + 轮次微移 + 失败重试下移，并钳制在 [740, 990]。
+
+    上限从 950 放到 990：开启失败最常见的原因是落点压在「默认模式」那张上面，
+    090 重试下移需要真正落到更矮面板的活动卡上。
+    """
+    return min(990, max(740, int(card_y) + int(attempt) * 30 + int(offset_px)))
+
+
+def pick_floating_tag_center(
+    ocr_items: list[tuple[str, list[int], float]],
+    short_kw: str,
+) -> Optional[tuple[int, int]]:
+    """从 OCR 结果里挑出「碑名 + 点击进入」成对出现的那块浮窗中心。
+
+    碑名必须与「点击进入」在同一块浮窗里（上下 70px、左右 260px 内）：
+    右侧日常活动挂件也会印别的碑名，只要两者都在全屏任意位置就算命中，
+    会把「站在狄蜜特门前」误判成「已到瓦肯门前」。
+    """
+    if not short_kw:
+        return None
+    name_boxes = [b for t, b, _ in ocr_items if short_kw in t]
+    if not name_boxes:
+        return None
+    for t, b, _ in ocr_items:
+        if "点击进入" not in t:
+            continue
+        ex, ey = b[0] + b[2] / 2, b[1] + b[3] / 2
+        for nb in name_boxes:
+            nx, ny = nb[0] + nb[2] / 2, nb[1] + nb[3] / 2
+            if abs(ny - ey) <= 70 and abs(nx - ex) <= 260:
+                return (int(ex), int(ey))
+    return None
 
 
 def monster_targets_within_one_hop(nav: Any) -> bool:
@@ -1794,16 +1835,7 @@ class TravelToMonumentAct(CustomAction):
         # ITEM-009：浮窗可能出现在屏幕任意位置（狄蜜特实测偏到右上角），
         # 原来只扫 x∈[50,700] y∈[30,690]，浮窗一靠边就漏读 -> 判成"没到门口"
         items = run_ocr_items(context, img, roi=(0, 0, 720, 1280))
-        has_mon = False
-        enter_center: Optional[tuple[int, int]] = None
-        for t, b, _ in items:
-            if short_kw in t:
-                has_mon = True
-            if "点击进入" in t:
-                enter_center = (int(b[0] + b[2] / 2), int(b[1] + b[3] / 2))
-        if has_mon and enter_center is not None:
-            return enter_center
-        return None
+        return pick_floating_tag_center(items, short_kw)
 
     def _is_at_monument(self, context: Context, img: np.ndarray, monument_name: str) -> bool:
         return self._find_monument_floating_tag(context, img, monument_name) is not None
@@ -2010,6 +2042,7 @@ class TravelToMonumentAct(CustomAction):
         text, box, cd = row
         if not drawer_row_is_ready(cd):
             print(f"[Drawer] {text} 冷却显示 {cd} 分钟（>=2 视为冷却中），本次跳过")
+            self.hub.drawer_cooldown_hit = True
             ctrl.post_click(*DRAWER_CLOSE_PT).wait()
             if not self.hub.sleep(0.8):
                 return False
@@ -2387,8 +2420,15 @@ class TravelToMonumentAct(CustomAction):
 
         # ITEM-009 主路径：左侧地点抽屉一键直达（点碑名 → 地图跳到碑前 → 石门下方点「旅行至此」）
         pin_launched_via_drawer = False
+        self.hub.drawer_cooldown_hit = False
         for drawer_try in range(2):
             if not self._jump_via_drawer(context, ctrl, monument_name):
+                if self.hub.drawer_cooldown_hit:
+                    # 抽屉明说这碑还在冷却：直接放弃本次进碑，别再拿 8x12 栅格扫描白烧 2~4 分钟
+                    print(
+                        f"[Travel] {monument_name} 抽屉显示冷却中，本次不进图，直接回大地图等下一轮。"
+                    )
+                    return False
                 break
             drawer_ok, drawer_shot = self._click_pin_after_drawer_jump(
                 context, ctrl, monument_name, tpl_btn, tpl
@@ -2659,6 +2699,17 @@ class SelectEventCardAndOpenAct(CustomAction):
         super().__init__()
         self.hub = hub
 
+    def find_resume_button(self, context: Context, image: np.ndarray) -> Optional[tuple[int, int]]:
+        """单卡「大纪念碑」面板的粉色「继续」按钮中心；找不到返回 None。
+
+        该面板在碑的刷新窗口没走完时出现（无「长按进入」），按钮在屏幕中下部。
+        """
+        for t, b, _ in run_ocr_items(context, ensure_720p(image), roi=(100, 560, 605, 480)):
+            txt = t.strip().replace(" ", "")
+            if txt in ("继续", "继续进入") or (len(txt) <= 4 and txt.endswith("继续") and "旅程" not in txt):
+                return (int(b[0] + b[2] / 2), int(b[1] + b[3] / 2))
+        return None
+
     @staticmethod
     def find_pink_enter_button(image: np.ndarray) -> Optional[tuple[int, int]]:
         """色彩兜底：在底部区域 [830:1165, 130:695] 定位粉红渐变「长按进入」按钮中心。"""
@@ -2714,7 +2765,7 @@ class SelectEventCardAndOpenAct(CustomAction):
             btn = self.find_pink_enter_button(img)
             card_y = (btn[1] - 130) if btn else 880
 
-        card_y = min(950, max(740, int(card_y) + attempt * 30))
+        card_y = apply_card_select_offset(card_y, attempt, self.hub.card_select_offset_px)
         return (408, card_y)
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
@@ -2751,8 +2802,30 @@ class SelectEventCardAndOpenAct(CustomAction):
                 pink_pt = self.find_pink_enter_button(img)
                 if pink_pt is not None:
                     btn_x, btn_y = pink_pt
-                else:
-                    btn_x, btn_y = 558, min(1065, card_y + 210)
+
+            if btn_x is None or btn_y is None:
+                # 变体 B：单卡「大纪念碑 <碑名> … 刷新剩余时间」面板用粉色「继续」进入。
+                # 该变体在碑的刷新窗口没走完时出现（实测 18:02 狄蜜特：无长按进入按钮，
+                # 只有「继续」，旧逻辑会对着空白处连按两次长按然后判失败）。
+                cont = self.find_resume_button(context, img)
+                if cont is not None:
+                    print(f"[OpenMonument] 单卡「大纪念碑」面板：点击「继续」({cont[0]}, {cont[1]}) 进入...")
+                    ctrl.post_click(cont[0], cont[1]).wait()
+                    if not self.hub.sleep(2.6):
+                        return False
+                    after = ensure_720p(ctrl.post_screencap().wait().get())
+                    top_items = run_ocr_items(context, after, roi=(15, 25, 520, 180))
+                    if parse_room_floor([t for t, _, _ in top_items]) is not None:
+                        return True
+                    modal_items = run_ocr_items(context, after, roi=(110, 440, 575, 360))
+                    still_modal = any(
+                        ("大纪念碑" in t or "刷新剩余" in t or "默认模式" in t) for t, _, _ in modal_items
+                    )
+                    if not still_modal and find_close_x_button(after, self.hub.templates_dir) is None:
+                        return True
+                    print("[OpenMonument] 点「继续」后仍停在单卡面板，转下一次尝试。")
+                    continue
+                btn_x, btn_y = 558, min(1065, card_y + 210)
 
             print(f"[OpenMonument] 对「长按进入」({btn_x}, {btn_y}) 执行长按 {lp_ms}ms...")
             ctrl_long_press(ctrl, btn_x, btn_y, lp_ms)
@@ -2774,7 +2847,7 @@ class SelectEventCardAndOpenAct(CustomAction):
         after = ensure_720p(ctrl.post_screencap().wait().get())
         close_pt = find_close_x_button(after, self.hub.templates_dir) or (360, 1185)
         print(
-            f"[OpenMonument] 警告：两次长按后仍停留在进门弹窗（可能无钥匙或服务器冷却未到），"
+            f"[OpenMonument] 警告：两次尝试后仍停留在进门弹窗（可能无钥匙或服务器冷却未到），"
             f"主动点击关闭按钮 {close_pt} 退回大地图！"
         )
         ctrl.post_click(close_pt[0], close_pt[1]).wait()
