@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## v1.1 — 2026-12-12
+
+新增 MAA 风格桌面客户端。**核心逻辑零改动**：`custom/` 与 `main.py` 的 7 阶段主循环一行没动，只加了一个 `--test-gui` 参数和它的入口函数。
+
+### 新增
+- **桌面客户端薄壳**（`gui/`，纯标准库，不 import `cv2` / `maa`）：本地 HTTP 服务绑随机空闲端口 `127.0.0.1:0`，用 Edge `--app` 拉无地址栏独立窗口（1020×700），没有 Edge 时回落默认浏览器。
+- **`MaaAethric.vbs`**：用 `runtime\pythonw.exe` 静默启动后端，双击不闪黑框；`start.cmd` 保持原样作为命令行入口。
+- **主控台**：四碑状态卡片（就绪 / 冷却倒计时 / 已通关 / 本轮跳过，数据直接读 `state/monument_timers.json` 与 `state/round_state.json`）、本轮进度、开始挂机 / 优雅停止 / 强制终止、单碑测试（`--open-once`）、运行自检（`--test-all`）、实时彩色日志面板。
+- **参数设置页**：ADB 地址、自动探测、MuMu 极速截图、模拟器序号、技能关键词、宝箱优先级、默认模式；保存走白名单校验后**原子写 `config/user.json`**，`config.json` 与 `config/modes/*.json` 字节不变（自检里用 SHA-256 核对）。
+- **关于 / 架构页**：版本、当前模式、运行时路径、一键打开 README / 架构文档 / 配置目录 / 日志目录；三个预留模式（`regular_monument_mixed` / `tower` / `wrb`）在模式下拉框里置灰展示。
+- **防孤儿进程**：前端每 2 秒心跳，窗口关掉后 6 秒无心跳 → 写 `STOP.txt` 等子进程安全退出（超 8 秒强杀）→ 后端退出；`STOP.txt` 由后端创建也由后端删除，不留残留。
+- **单实例锁** `state/gui.lock`：第二次误双击不会起第二个服务抢同一个模拟器，只会把已有窗口叫到前面。
+- **`--test-gui` 自检**（接入 `--test-all`）：30 项断言覆盖 `/api/ping|status|modes|config|logs`、配置隔离、子进程启动/收日志/优雅停止/强杀、关窗无心跳自动清理且无残留进程。
+- 打包：`scripts/build_release.py` 白名单与 `check_required_files()` 纳入 `gui/` 与 `MaaAethric.vbs`，产出 `dist/MaaAethric_v1.1_win64.zip`，体积与 v1.0.1 基本持平。
+
 ## v1.0.1 — 2026-12-12
 
 封板前的体检修复，7 处全部有单测覆盖（新增 `--test-012`），不改已实机验证过的探索/战斗逻辑。

@@ -4,13 +4,14 @@
   - 内含 `runtime/`（精简 Python 3.12 + 只装 cv2 / numpy / maa / strenum，免装 Python 双击即跑）
   - `resource/`（pipeline / image / model / samples，只读）
   - `config/`（config.json + modes/，只读；另附 user.example.json 供用户复制成 user.json）
-  - `docs/ARCHITECTURE.md`、README.md、CHANGELOG.md、start.cmd、main.py、custom/
+  - `docs/ARCHITECTURE.md`、README.md、CHANGELOG.md、start.cmd、MaaAethric.vbs、main.py、custom/
+  - `gui/`（桌面客户端：本地 HTTP 服务 + 暗色前端，纯标准库）
   - 严格排除：logs/、state/、screenshots/、__pycache__/、.git/、.venv/、dist/、build/
 
 用法：
   python scripts/build_release.py                     # 完整构建 + 自检
   python scripts/build_release.py --no-runtime        # 不带运行时（体积小，需本机 Python）
-  python scripts/build_release.py --version 1.0.1     # 指定版本号
+  python scripts/build_release.py --version 1.1       # 指定版本号
   python scripts/build_release.py --keep-staging      # 保留解包暂存目录便于排查
 """
 
@@ -33,11 +34,13 @@ BUILD_DIR = BASE_DIR / "build"
 PROJECT_ITEMS = (
     "main.py",
     "start.cmd",
+    "MaaAethric.vbs",
     "README.md",
     "CHANGELOG.md",
     "config.json",
     "docs",
     "custom",
+    "gui",
     "resource",
     "config",
     "scripts",
@@ -256,6 +259,12 @@ def check_required_files(stage: Path, with_runtime: bool) -> None:
     required = [
         "main.py",
         "start.cmd",
+        "MaaAethric.vbs",
+        "gui/server.py",
+        "gui/test_gui.py",
+        "gui/static/index.html",
+        "gui/static/app.js",
+        "gui/static/style.css",
         "config.json",
         "README.md",
         "CHANGELOG.md",
@@ -309,7 +318,7 @@ def make_zip(stage: Path, zip_path: Path, top_dir: str) -> tuple[int, int]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="构建 MaaAethric 绿色便携发布包")
-    ap.add_argument("--version", default="1.0", help="发布版本号（默认 1.0）")
+    ap.add_argument("--version", default="1.1", help="发布版本号（默认 1.1）")
     ap.add_argument("--no-runtime", action="store_true", help="不打运行时（需目标机自带 Python）")
     ap.add_argument("--python-home", default="", help="指定基础 Python 目录（默认自动探测）")
     ap.add_argument("--keep-staging", action="store_true", help="保留 build/ 暂存目录")

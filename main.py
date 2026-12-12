@@ -11,6 +11,7 @@
    python main.py --test-floor
    python main.py --test-chest
    python main.py --test-boss
+   python main.py --test-gui
    python main.py --test-all
 4. 实机连接与实时画面探测：
    python main.py --probe-live
@@ -2741,6 +2742,19 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
     return "主循环已退出"
 
 
+def run_test_gui() -> None:
+    """桌面 GUI 薄壳自检（013）：接口契约 / 配置隔离 / 子进程启停 / 关窗无心跳清理。
+
+    由桌面客户端发起的 --test-all 会带 MAA_GUI_CHILD=1，此时跳过本轮以免自检递归拉起自己。
+    """
+    if os.environ.get("MAA_GUI_CHILD") == "1":
+        print("\n[GUI] 当前自检由桌面客户端发起，跳过 GUI 薄壳自检（避免递归）。")
+        return
+    from gui.test_gui import run_gui_selftest
+
+    assert run_gui_selftest() == 0, "GUI 薄壳自检未通过，详见上方 FAIL 项"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Hero of Aethric 活动纪念碑 MaaFramework 全自动挂机脚本"
@@ -2778,6 +2792,11 @@ def main() -> int:
         "--test-012",
         action="store_true",
         help="运行体检修复回归（空转判定 / 中文路径 IO / 模式合并优先级 / 层数双向校验 / 去重函数）",
+    )
+    parser.add_argument(
+        "--test-gui",
+        action="store_true",
+        help="运行桌面 GUI 薄壳自检（HTTP 接口 / 配置隔离 / 子进程启停 / 关窗无心跳自动清理）",
     )
     parser.add_argument("--test-all", action="store_true", help="依次运行全部单模块单元测试")
     parser.add_argument("--probe-live", action="store_true", help="连接实机 MuMu 12 探测分辨率与实时画面自检")
@@ -2880,6 +2899,9 @@ def main() -> int:
         ran_any_test = True
     if args.test_012 or args.test_all:
         run_test_012(config)
+        ran_any_test = True
+    if args.test_gui or args.test_all:
+        run_test_gui()
         ran_any_test = True
     if args.probe_live:
         run_probe_live(config)

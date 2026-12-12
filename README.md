@@ -1,12 +1,10 @@
-# MaaAethric v1.0.1 ·《Hero of Aethric》活动纪念碑全自动挂机脚本 (MaaFramework)
+# MaaAethric v1.1 ·《Hero of Aethric》活动纪念碑全自动挂机脚本 (MaaFramework)
 
 基于 **MaaFramework v6.0.0（Pipeline JSON + Python Custom Recognition/Action）** 构建的《Hero of Aethric》活动纪念碑全自动无人值守挂机系统。
 
-> **v1.0.1 稳定基线（2026-12-12）**：四座活动纪念碑可无人值守连转。平时挂机只需一行：
-> ```bat
-> start.cmd
-> ```
-> 默认启用：左侧地点抽屉直达切碑（不再 8×12 盲扫）· 小地图石台 BFS 清怪 · 战后及时核图（消横跳）· 长按进战 3 次熔断 · 卡死熔断 · 阵亡跳过 · `Ctrl+C`/`STOP.txt` 优雅退出并清理进程。
+> **v1.1（2026-12-12）**：在 v1.0.1 稳定基线上新增**桌面客户端**。双击 `MaaAethric.vbs` 弹出 MAA 风格暗色窗口，四碑状态、倒计时、启停、参数与实时日志都在界面里；核心探索/战斗/进碑逻辑与 v1.0.1 完全一致，未改一行。
+>
+> 命令行/无人值守仍然走原来的入口：`start.cmd`（默认启用：左侧抽屉直达切碑 · 小地图石台 BFS 清怪 · 战后及时核图 · 长按进战 3 次熔断 · 阵亡跳过 · `Ctrl+C`/`STOP.txt` 优雅退出）。
 
 ### 绿色便携版（免装 Python）
 
@@ -14,10 +12,23 @@
 
 ```bat
 :: 解压后目录里直接跑（不需要装 Python / 不需要 pip install）
-start.cmd                 :: 无人值守挂机
+start.cmd                 :: 无人值守挂机（命令行）
 start.cmd --test-all      :: 13 组离线单测
 start.cmd --list-modes    :: 看有哪些玩法模式
 ```
+
+### 桌面客户端（v1.1）
+
+双击根目录的 **`MaaAethric.vbs`**：
+
+- 不弹黑框 CMD（用 `runtime\pythonw.exe` 起后端），直接弹出约 1020×700 的独立桌面窗口（Edge `--app` 模式，无地址栏）；
+- 左侧导航：**主控台 / 参数设置 / 关于·架构**；
+- 主控台：四座纪念碑实时状态卡片（就绪 / 冷却倒计时 / 已通关 / 本轮跳过）、本轮进度、**开始挂机 / 优雅停止 / 强制终止**、单碑测试、运行自检、实时彩色日志；
+- 参数设置：ADB 地址、自动探测、MuMu 极速截图、模拟器序号、技能关键词、宝箱优先级、默认模式，保存**只写 `config/user.json`**；
+- 关窗即收工：界面每 2 秒发心跳，关掉窗口 6 秒无心跳后端自动优雅停机，**不会残留 `python.exe`**；
+- 后端只绑随机空闲端口 `127.0.0.1:<port>`，并带单实例锁，误双击第二次只会把已有窗口叫到前面。
+
+命令行等价入口：`python gui\server.py`（加 `--no-browser` 只起服务不开窗）。
 
 可写数据（`logs\`、`state\`、`config\user.json`）由程序在解压目录内自动创建；升级发布包时整目录覆盖不会动 `config\user.json`。架构、各文件职责、新增模式要动哪些文件见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -30,6 +41,11 @@ MaaAethric\
 ├── config.json                     # 集中配置文件（ADB端口/冷却/召唤物阈值/宝箱优先级等，UTF-8无BOM）
 ├── main.py                         # 主入口（7阶段无人值守主循环 + 单模块测试套件）
 ├── start.cmd                       # Windows 一键启动脚本（纯 ASCII + CRLF + 无 BOM）
+├── MaaAethric.vbs                  # 桌面客户端启动器（pythonw 静默起 gui/server.py，双击无黑框）
+├── gui/                            # 桌面客户端薄壳（纯标准库，不 import cv2/maa）
+│   ├── server.py                   # 本地 HTTP 服务 + 子进程托管 + 心跳看门狗 + 单实例锁
+│   ├── static/                     # 暗色前端（index.html / app.js / style.css）
+│   └── test_gui.py                 # --test-gui 自检（接口/配置隔离/启停/关窗清理）
 ├── README.md                       # 中文使用与微调说明文档
 ├── custom/                         # Python 自定义识别器与动作核心模块
 │   ├── __init__.py
@@ -94,6 +110,9 @@ start.cmd --reset-state
 
 :: 8. 受控单步实机验证（不进死循环：在房间内则断点接管单步；在大地图则只开指定纪念碑并离开回大地图后即刻退出）
 start.cmd --open-once 以斯拉纪念碑
+
+:: 9. 桌面客户端薄壳自检（接口契约 / 配置隔离 / 子进程启停 / 关窗无心跳自动清理）
+start.cmd --test-gui
 ```
 
 > **紧急优雅停机**：运行中按 `Ctrl + C`（0.2 秒非阻塞即时响应），或在程序目录新建空文件 `STOP.txt` 即可通知 MaaFramework 立即中断当前动作并安全保存状态退出。

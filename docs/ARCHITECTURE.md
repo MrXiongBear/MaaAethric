@@ -1,7 +1,8 @@
-# MaaAethric 架构说明（v1.0.1 · 模式 `event_monument_12f`）
+# MaaAethric 架构说明（v1.1 · 模式 `event_monument_12f`）
 
 这份文档写给**要改代码、加模式、或打包发布的人**：讲清每个文件管什么、功能落在哪个函数、关键阈值为什么是那个数。
-当前版本 **v1.0.1**（2026-12-12 基线，git tag `v1.0.1`），默认模式 `event_monument_12f` = 12 层活动纪念碑（全活动怪）。
+当前版本 **v1.1**（2026-12-12，git tag `v1.1`），默认模式 `event_monument_12f` = 12 层活动纪念碑（全活动怪）。
+v1.1 只加了一层**桌面客户端薄壳**（`gui/` + `MaaAethric.vbs`），探索/战斗/进碑主循环与 v1.0.1 完全一致，见第九节之后新增的「十、013 桌面客户端」。
 011 已把「玩法模式」从底座里解耦出去：`custom/modes.py` + `config/modes/*.json` + `main.py --mode/--list-modes`，并补齐 `resource/samples/`（单测样本随包）、`config/user.example.json`（用户覆盖层）、`scripts/build_release.py`（绿色便携打包）、`docs/`（本文件）。
 技术上分两层：**MaaFramework 6.0.0 的 Pipeline JSON 负责「认哪个节点、按什么顺序」**，**Python Custom Recognition/Action 负责「看什么、怎么点」**；所有路径经 `BASE_DIR`（= `main.py` 所在目录）相对定位，整目录搬走也能跑。
 
@@ -179,3 +180,42 @@
 | 同名函数去重 | `custom/maa_custom.py:has_leave_room_button` | 历史上两份定义后者覆盖前者，合并为一个带 `threshold=0.72` 的版本 |
 | 机器路径清理 | `config.json` / `main.py:resolve_adb_tools` | adb 路径默认留空走自动探测，本机路径写进不进包的 `config/user.json` |
 | 打包与落盘加固 | `scripts/build_release.py` / `custom/state_manager.py` | zip 带顶层目录、校验 `runtime/python3*.dll`、状态 JSON 用 `.tmp` + `os.replace()` 原子写 |
+
+## 十、013 桌面客户端（v1.1）
+
+**定位：纯薄壳。** 它不属于自动化链路，删掉 `gui/` 与 `MaaAethric.vbs` 后 `start.cmd` 行为与 v1.0.1 完全一致；反过来它也不 import `cv2` / `maa`，不知道任何战斗或寻路细节。
+
+| 路径 | 职责 | 依赖 |
+|---|---|---|
+| `MaaAethric.vbs` | 双击入口：`cd` 到自身目录，用 `runtime\pythonw.exe`（回落 `.venv` / PATH）**隐藏窗口**启动 `gui\server.py` | Windows Script Host |
+| `gui/server.py` | 本地 HTTP 服务（`127.0.0.1:0` 随机端口）+ `ChildRunner` 子进程托管 + 心跳看门狗 + 单实例锁 + Edge `--app` 开窗 | 仅标准库 |
+| `gui/static/index.html` `app.js` `style.css` | 暗色单页前端：主控台 / 参数设置 / 关于·架构 | 无构建步骤，原生 JS |
+| `gui/test_gui.py` | `--test-gui` 自检（30 项断言） | 标准库 + 替身子进程 |
+
+### 10.1 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/ping` `/api/status` `/api/modes` `/api/config` `/api/logs?since=N` | 只读：状态、模式目录、有效配置、增量日志（环形缓冲 3000 行，落盘 `logs/gui-YYYYMMDD.log`） |
+| POST | `/api/heartbeat` | 前端每 2 秒一次；关窗后 6 秒无心跳触发自动停机 |
+| POST | `/api/start` `{mode}` | `python -u main.py --mode <id>`，stdout/stderr 合并进日志缓冲 |
+| POST | `/api/stop` `/api/kill` | 优雅停止（写 `STOP.txt`，超 8 秒强杀）/ 立即强杀（`taskkill /F /T`） |
+| POST | `/api/action/open-once` `{monument}` / `/api/action/test-all` | 单碑测试 / 运行自检，同样走子进程与日志管道 |
+| POST | `/api/config` | 白名单校验后**原子写 `config/user.json`**；`config.json` 与 `config/modes/*.json` 只读，自检用 SHA-256 核对字节不变 |
+
+### 10.2 生命周期与不变量
+
+1. **单任务**：`ChildRunner` 同一时刻只允许一个子进程，避免两个主循环抢同一个模拟器。
+2. **无窗启动**：子进程用 `CREATE_NO_WINDOW` + `STARTF_USESHOWWINDOW(SW_HIDE)`，pythonw 后端不会再为它弹黑框。
+3. **无孤儿**：关窗 → 6 秒无心跳 → 写 `STOP.txt`（`RuntimeHub.should_stop` 每 0.2 秒轮询）→ 等 8 秒 → 强杀 → 删 `STOP.txt` → 后端退出；`--test-gui` 用替身子进程覆盖了这条路径和「优雅停止 / 强杀」两条分支。
+4. **单实例**：`state/gui.lock` 记 `pid + port`；再次双击时若锁里的 pid 存活且端口 `/api/ping` 可达，只把已有窗口叫到前面，不起第二个服务。
+5. **不动核心**：GUI 只读 `state/` 与 `config*`，唯一写操作是 `config/user.json`（外加自家 `state/gui.lock` 与 `logs/gui-*.log`）。
+
+### 10.3 自检与验收
+
+```bat
+start.cmd --test-gui     :: 30 项：接口契约 / 配置隔离 / 启停 / 强杀 / 关窗清理
+start.cmd --test-all     :: 含 GUI 薄壳自检（客户端发起的 --test-all 会自动跳过本轮防止递归）
+```
+
+界面验收走真实窗口截图，不看产物断言：主控台（四碑卡片 + 本轮进度 + 实时日志）与参数设置页各一张。
