@@ -2043,6 +2043,8 @@ class TravelToMonumentAct(CustomAction):
         if not drawer_row_is_ready(cd):
             print(f"[Drawer] {text} 冷却显示 {cd} 分钟（>=2 视为冷却中），本次跳过")
             self.hub.drawer_cooldown_hit = True
+            if cd:
+                self.hub.state.sync_remaining_from_game(monument_name, float(cd) * 60.0)
             ctrl.post_click(*DRAWER_CLOSE_PT).wait()
             if not self.hub.sleep(0.8):
                 return False

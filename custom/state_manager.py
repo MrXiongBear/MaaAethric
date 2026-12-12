@@ -158,6 +158,25 @@ class StateManager:
         rem = (opened_at + self.cooldown_seconds) - cur
         return max(0.0, rem)
 
+    def sync_remaining_from_game(self, monument_name: str, remaining_seconds: float) -> float:
+        """按游戏内抽屉显示的剩余冷却回写本地开启时间戳，修正本地与服务器的冷却漂移。
+
+        场景：本地计时器被手工清空/丢失后，游戏里其实还在冷却；只靠本地状态会让
+        Phase 1 反复去点进不去的碑、Phase 7 误判「首发已到期」而空转刷屏。
+        返回写入后的 opened_at（<=0 表示本次未改动）。
+        """
+        remaining = max(0.0, float(remaining_seconds))
+        if remaining <= 0.0:
+            return 0.0
+        opened_at = time.time() - (self.cooldown_seconds - remaining)
+        iso = datetime.fromtimestamp(opened_at).isoformat(timespec="seconds")
+        self.timers.setdefault("monuments", {})[monument_name] = {
+            "opened_at": opened_at,
+            "opened_iso": iso,
+        }
+        self.save_timers()
+        return opened_at
+
     def get_all_cooldowns(self, now: Optional[float] = None) -> dict[str, float]:
         """获取全部 4 座纪念碑各自的剩余冷却秒数。"""
         cur = float(now if now is not None else time.time())

@@ -2002,6 +2002,21 @@ def run_test_010(config: dict[str, Any]) -> bool:
     assert pick_floating_tag_center(at_vulcan, "") is None
     print("  [7] 门前浮窗配对：错碑名 + 远处「点击进入」不再误判已到门前 [PASS]")
 
+    # [7b] 抽屉冷却回写本地计时器：本地计时器丢了也不能反复去点进不去的碑
+    with tempfile.TemporaryDirectory() as tmpdir:
+        st = StateManager(
+            tmpdir,
+            cooldown_seconds=3600,
+            monument_order=hub.monument_order,
+            four_paths=hub.four_paths,
+        )
+        assert st.get_remaining_cooldown("瓦肯纪念碑") == 0.0
+        st.sync_remaining_from_game("瓦肯纪念碑", 42 * 60)
+        rem_now = st.get_remaining_cooldown("瓦肯纪念碑")
+        assert 40 * 60 <= rem_now <= 42 * 60, rem_now
+        assert st.sync_remaining_from_game("索尔纪念碑", 0) == 0.0, "0 分钟不该写回"
+    print(f"  [7b] 抽屉报 42 分钟 -> 本地计时器回写后剩余 {rem_now / 60:.1f} 分钟 [PASS]")
+
     # [8] 单卡「大纪念碑 + 继续」面板（刷新窗口未走完）：必须点「继续」，绝不盲目长按空白处
     single_card = read_image_unicode(PROJECT_ROOT / "logs" / "smoke" / "sample_modal_single_card.png")
     mock_ctrl.set_image(single_card)
@@ -2503,11 +2518,13 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
         print("\n[Phase 7] 本轮纪念碑已处理完毕，进入独立冷却监控...")
         while True:
             cds = hub.state.get_all_cooldowns()
-            first_rem = cds.get(hub.monument_order[0], 0.0)
+            # 只要有任何一座到期就开新一轮：原来只盯 monument_order[0]，
+            # 实测以斯拉/狄蜜特都就绪了还要陪着瓦肯再等 33 分钟（010 实跑 19:20 卡在这）。
+            ready_names = [n for n, rem in cds.items() if rem <= 0.0]
             sys.stdout.write(f"\r[Phase 7 冷却倒计时] {hub.state.format_cooldown_line()}   ")
             sys.stdout.flush()
-            if first_rem <= 0.0:
-                print("\n[Phase 7] 首发纪念碑冷却已到期！自动启动新一轮循环！")
+            if ready_names:
+                print(f"\n[Phase 7] {'、'.join(ready_names)} 冷却已到期！自动启动新一轮循环！")
                 break
             interruptible_sleep(3.0, hub, tasker)
 
