@@ -2889,8 +2889,8 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
 
 
 def run_test_013(config: dict[str, Any]) -> bool:
-    """单元测试（v1.1.3）：下卡定位 / 退塔确认框 OCR 兜底 / 退塔失败熔断停机 / 小时级冷却解析。"""
-    print("\n========== [TEST-013] 下卡定位·退塔确认兜底·熔断停机·小时级冷却 ==========")
+    """单元测试（v1.1.3/v1.1.4）：下卡定位 / 退塔确认框 OCR 兜底 / 退塔失败熔断停机 / 小时级冷却 / 弹窗就绪等待。"""
+    print("\n========== [TEST-013] 下卡定位·退塔确认兜底·熔断停机·小时级冷却·弹窗就绪等待 ==========")
 
     # [1] 抽屉冷却：小时段必须完整解析（旧实现只认「分」，1 小时 50 分钟被截成 50 分钟）
     for text, expect in [
@@ -3023,6 +3023,73 @@ def run_test_013(config: dict[str, Any]) -> bool:
     assert fatal_png.exists(), "退塔失败必须落盘现场截图"
     print(f"  [7] 退塔熔断停机: 现场截图已落盘 + 停机原因「{hub.fatal_reason[:28]}…」[PASS]")
     hub.fatal_reason = ""
+
+    # [8] 弹窗动画竞态：前 2 帧空白 / 只有标题动画中，第 3 帧才渲染出完整双卡面板
+    blank_frame = np.zeros_like(hi_modal)
+    title_only = hi_modal.copy()
+    title_only[620:, :] = 0  # 只剩顶部「大纪念碑」标题，下半截活动卡与按钮还没画出来
+    mock_ctrl.set_image_sequence([blank_frame, title_only, hi_modal, hi_modal])
+    mock_ctrl.on_click_hook = lambda x, y: room_img
+    mock_ctrl.clear_events()
+    ok_w, _ = run_task_interruptible(
+        tasker, hub, "SelectEventCardAndLongPress", {"SelectEventCardAndLongPress": {"next": []}}
+    )
+    mock_ctrl.on_click_hook = None
+    click_w = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
+    assert ok_w, f"弹窗动画未播完就被抢跑判失败: {click_w}"
+    assert any(800 <= y <= 850 for _x, y in click_w), f"没等到完整面板再点下卡: {click_w}"
+    print(f"  [8] 弹窗动画竞态: 空白帧+仅标题帧都不抢跑，第 3 帧完整面板后才点下卡 {click_w[:1]} [PASS]")
+
+    # [9] 等满超时仍只有标题：放弃本次开启 + 落盘现场帧，且绝不盲点固定坐标
+    fail_png = PROJECT_ROOT / "logs" / "smoke" / "live_modal_locate_failed.png"
+    if fail_png.exists():
+        fail_png.unlink()
+    mock_ctrl.set_image(title_only)
+    mock_ctrl.clear_events()
+    ok_t, _ = run_task_interruptible(
+        tasker, hub, "SelectEventCardAndLongPress", {"SelectEventCardAndLongPress": {"next": []}}
+    )
+    click_t = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
+    assert not ok_t, "只有标题的半截面板不该判定开启成功"
+    assert fail_png.exists(), "超时放弃前必须落盘 logs/smoke/live_modal_locate_failed.png"
+    assert not any(abs(y - 880) <= 2 for _x, y in click_t), f"又盲点了写死的 880: {click_t}"
+    print("  [9] 半截弹窗超时: 落盘 live_modal_locate_failed.png 并放弃，未盲点 880 [PASS]")
+
+    # [10] 新版「房间攻略完成」弹窗整体下移：ChestPriorityReco 必须直接放弃，绝不在结算页上重复选箱
+    settled_img = ensure_720p(read_image_unicode(sample_path("live_chest_floor_02.png")))
+    mock_ctrl.set_image(settled_img)
+    mock_ctrl.clear_events()
+    ok_chest, _ = run_task_interruptible(
+        tasker, hub, "HandleChestSelection", {"HandleChestSelection": {"next": []}}
+    )
+    chest_clicks = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
+    assert not ok_chest, f"结算弹窗上不该命中宝箱选择: {chest_clicks}"
+    assert not chest_clicks, f"结算弹窗上不该点任何宝箱: {chest_clicks}"
+    print("  [10] 结算弹窗（获得战利品）: ChestPriorityReco 返回 None，0 次误选箱 [PASS]")
+
+    # [11] HandleRoomCompleteModal 扩 ROI 后能识别，并用 OCR 点中底部绿色「继续」
+    mock_ctrl.set_image(settled_img)
+    mock_ctrl.clear_events()
+    ok_modal, _ = run_task_interruptible(
+        tasker, hub, "HandleRoomCompleteModal", {"HandleRoomCompleteModal": {"next": []}}
+    )
+    modal_clicks = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
+    assert ok_modal, f"扩大后的 ROI 应能识别「房间攻略完成」: {modal_clicks}"
+    assert any(300 <= x <= 420 and 1120 <= y <= 1190 for x, y in modal_clicks), (
+        f"没点中底部「继续」: {modal_clicks}"
+    )
+    print(f"  [11] 房间攻略完成弹窗: OCR 点中底部「继续」{modal_clicks[:1]} [PASS]")
+
+    # [12] 正向回归：普通「砥砺前行」画面仍必须能选中宝箱（防止新排除逻辑把选箱改瞎）
+    normal_chest = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 123111.png")))
+    mock_ctrl.set_image(normal_chest)
+    mock_ctrl.clear_events()
+    ok_normal, _ = run_task_interruptible(
+        tasker, hub, "HandleChestSelection", {"HandleChestSelection": {"next": []}}
+    )
+    assert ok_normal, "普通砥砺前行画面必须仍能选中宝箱"
+    print("  [12] 正向回归: 普通砥砺前行画面仍正常选箱 [PASS]")
+
     print("========== [TEST-013] 全部断言通过！ ==========")
     return True
 

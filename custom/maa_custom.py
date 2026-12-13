@@ -1542,6 +1542,37 @@ class SummonCountReco(CustomRecognition):
         return None
 
 
+ROOM_SETTLED_HINTS: tuple[str, ...] = ("房间攻略完成", "获得战利品")
+# 新版结算弹窗整体下移：「房间攻略完成」落在 y≈515、「获得战利品」y≈574（旧 ROI 只到 440 全漏），
+# 底部绿色「继续」在 y≈1155（实测 live_chest_floor_02.png）。
+ROOM_COMPLETE_TITLE_ROI: tuple[int, int, int, int] = (150, 210, 420, 440)
+ROOM_COMPLETE_CONTINUE_ROI: tuple[int, int, int, int] = (140, 1080, 440, 180)
+ROOM_COMPLETE_CONTINUE_FALLBACK: tuple[int, int] = (360, 1155)
+
+
+def texts_hint_room_settled(texts: list[str]) -> bool:
+    """纯文本判定：画面是否为「房间攻略完成 / 获得战利品」结算层。"""
+    joined = " ".join(str(t or "") for t in texts)
+    return any(k in joined for k in ROOM_SETTLED_HINTS)
+
+
+def find_bottom_continue_point(
+    items: list[tuple[str, list[int], float]]
+) -> Optional[tuple[int, int]]:
+    """在结算弹窗底部区找绿色「继续」按钮中心；命中不到返回 None（调用方用兜底坐标）。"""
+    best: Optional[list[int]] = None
+    for t, b, _ in items:
+        if "继续" not in str(t).replace(" ", ""):
+            continue
+        if b[1] < ROOM_COMPLETE_CONTINUE_ROI[1]:
+            continue
+        if best is None or b[1] > best[1]:
+            best = b
+    if best is None:
+        return None
+    return (int(best[0] + best[2] / 2), int(best[1] + best[3] / 2))
+
+
 class ChestPriorityReco(CustomRecognition):
     """「砥砺前行」过层三选一宝箱 4 级优先级识别器。"""
 
@@ -1550,14 +1581,20 @@ class ChestPriorityReco(CustomRecognition):
         self.hub = hub
 
     def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg):
-        # 1. 先确认画面存在「砥砺前行」标题且不存在覆盖在上方的「房间攻略完成」结算层
-        header_items = run_ocr_items(context, argv.image, roi=(150, 210, 420, 230))
+        # 1. 先确认画面存在「砥砺前行」标题且不存在覆盖在上方的结算层。
+        # v1.1.4：新版结算弹窗整体下移——「房间攻略完成 / 获得战利品」落在 y≈515/574，
+        # 旧 ROI 只到 y=440 完全漏检，脚本会在结算页上重复选箱、点不中「继续」卡 41 秒。
+        header_items = run_ocr_items(context, argv.image, roi=ROOM_COMPLETE_TITLE_ROI)
         header_txt = " ".join(t for t, _, _ in header_items)
-        if "砥砺前行" not in header_txt or "房间攻略完成" in header_txt:
+        if "砥砺前行" not in header_txt or texts_hint_room_settled([header_txt]):
             return None
 
-        # 2. OCR 识别左/中/右三个宝箱上方标题区
+        # 2. OCR 识别左/中/右三个宝箱上方标题区；结算弹窗下这一区会读到「房间攻略完成 /
+        #    获得战利品」，必须一并排除，绝不在结算页上重新选箱。
         title_items = run_ocr_items(context, argv.image, roi=(35, 460, 650, 125))
+        if texts_hint_room_settled([t for t, _, _ in title_items]):
+            print("[Chest] 画面已是「房间攻略完成」结算层（获得战利品），跳过宝箱选择。")
+            return None
         choice = select_best_chest(title_items, self.hub.chest_priority)
         cx, cy = choice["click_point"]
         box = (cx - 55, cy - 55, 110, 110)
@@ -2929,6 +2966,26 @@ LOWER_CARD_ABOVE_ENTER_BTN_PX: int = 130
 LOWER_CARD_CLICK_X: int = 408
 LOWER_CARD_Y_MIN: int = 430
 LOWER_CARD_Y_MAX: int = 1160
+# v1.1.4：ClickMonumentFloatingTag 的 post_delay 只有 300ms，弹窗顶部「大纪念碑」刚画出来
+# 就会触发进门动作，此时下半截活动卡与「长按进入」还没渲染。这里等弹窗内容就绪再定位。
+MODAL_READY_TIMEOUT_S: float = 2.5
+MODAL_READY_POLL_S: float = 0.35
+MODAL_READY_SETTLE_S: float = 0.25
+
+
+def is_resume_button_text(text: str) -> bool:
+    """是否为单卡「大纪念碑」面板的「继续」按钮文案（排除「继续旅程」）。"""
+    txt = str(text or "").strip().replace(" ", "")
+    return txt in ("继续", "继续进入") or (len(txt) <= 4 and txt.endswith("继续") and "旅程" not in txt)
+
+
+def texts_hint_modal_ready(texts: list[str]) -> bool:
+    """纯文本判定：进门弹窗是否已渲染出可用元素（只有标题「大纪念碑」不算就绪）。"""
+    if any("默认模式" in t for t in texts):
+        return True
+    if any("长按进入" in t.replace(" ", "") for t in texts):
+        return True
+    return any(is_resume_button_text(t) for t in texts)
 
 
 def find_lower_card_text_point(
@@ -2981,10 +3038,55 @@ class SelectEventCardAndOpenAct(CustomAction):
         该面板在碑的刷新窗口没走完时出现（无「长按进入」），按钮在屏幕中下部。
         """
         for t, b, _ in run_ocr_items(context, ensure_720p(image), roi=(100, 560, 605, 480)):
-            txt = t.strip().replace(" ", "")
-            if txt in ("继续", "继续进入") or (len(txt) <= 4 and txt.endswith("继续") and "旅程" not in txt):
+            if is_resume_button_text(t):
                 return (int(b[0] + b[2] / 2), int(b[1] + b[3] / 2))
         return None
+
+    def _modal_ready(self, img: np.ndarray, items: list[tuple[str, list[int], float]]) -> bool:
+        """弹窗当前帧是否已渲染就绪：下卡文案 /「默认模式」/「长按进入」/ 粉色按钮 /「继续」任一出现即可。"""
+        if find_lower_card_text_point(items) is not None:
+            return True
+        if texts_hint_modal_ready([t for t, _, _ in items]):
+            return True
+        return self.find_pink_enter_button(img) is not None
+
+    def _await_modal_ready(self, context: Context, ctrl: Controller) -> Optional[np.ndarray]:
+        """等进门弹窗渲染完成，返回就绪后的稳定帧；超时/停机返回 None。
+
+        实机 20:30:30 索尔、20:30:31 狄蜜特连续栽的就是这个竞态：弹窗顶部「大纪念碑」
+        刚出现就触发本动作，下半截活动卡与「长按进入」还没画出来，v1.1.3 去掉盲点后
+        首帧扫不到就直接判失败。现在最多等 MODAL_READY_TIMEOUT_S，每 MODAL_READY_POLL_S
+        重截一帧，就绪后再稳 MODAL_READY_SETTLE_S 才正式定位。
+        """
+        deadline = time.time() + MODAL_READY_TIMEOUT_S
+        while True:
+            if self.hub.should_stop():
+                return None
+            img = ensure_720p(ctrl.post_screencap().wait().get())
+            items = run_ocr_items(context, img, roi=(0, 0, 720, 1280))
+            if self._modal_ready(img, items):
+                if not self.hub.sleep(MODAL_READY_SETTLE_S):
+                    return None
+                return ensure_720p(ctrl.post_screencap().wait().get())
+            if time.time() >= deadline:
+                self._report_modal_not_ready(img, items)
+                return None
+            if not self.hub.sleep(MODAL_READY_POLL_S):
+                return None
+
+    def _report_modal_not_ready(
+        self, img: np.ndarray, items: list[tuple[str, list[int], float]]
+    ) -> None:
+        """等满超时仍无可用元素：落盘最后一帧并打印该帧全部 OCR 文本（方便以后出现新文案时定位）。"""
+        texts = [t for t, _, _ in items]
+        shot = self.hub.project_root / "logs" / "smoke" / "live_modal_locate_failed.png"
+        shot.parent.mkdir(parents=True, exist_ok=True)
+        imwrite_utf8(shot, img)
+        print(
+            f"[OpenMonument] 等 {MODAL_READY_TIMEOUT_S:.1f}s 后进门弹窗仍未渲染出可用元素"
+            f"（无下卡文案 /「默认模式」/「长按进入」/「继续」），放弃本次开启；现场截图: {shot}"
+        )
+        print(f"[OpenMonument] 该帧 OCR 全文 {len(texts)} 条: {texts}")
 
     def _enter_via_resume_button(
         self, context: Context, ctrl: Controller, img: np.ndarray
@@ -3106,7 +3208,12 @@ class SelectEventCardAndOpenAct(CustomAction):
         for attempt in range(2):
             if self.hub.should_stop():
                 return False
-            img0 = ensure_720p(ctrl.post_screencap().wait().get())
+            # 弹窗动画可能还没播完（顶部「大纪念碑」刚出现、下半截没渲染），先等就绪再定位
+            img0 = self._await_modal_ready(context, ctrl)
+            if img0 is None:
+                if self.hub.should_stop():
+                    return False
+                break
             card_pt = self._compute_lower_card_center(context, img0, attempt)
             if card_pt is None:
                 # 定位不到下卡有两种可能：单卡「大纪念碑」面板（本来就没有两张卡），
@@ -4135,6 +4242,35 @@ class SelectAndOpenChestAct(CustomAction):
         return True
 
 
+class RoomCompleteContinueAct(CustomAction):
+    """「房间攻略完成」结算弹窗：OCR 定位底部绿色「继续」按钮后点击。
+
+    旧实现在 floor.json 里写死点 [260,1125,200,60]，弹窗整体下移后会点空，
+    脚本于是反复在结算页上选箱、卡 41 秒（实机 20:33:34）。
+    """
+
+    def __init__(self, hub: RuntimeHub) -> None:
+        super().__init__()
+        self.hub = hub
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        if self.hub.should_stop():
+            return False
+        ctrl = context.tasker.controller
+        img = ensure_720p(ctrl.post_screencap().wait().get())
+        items = run_ocr_items(context, img, roi=ROOM_COMPLETE_CONTINUE_ROI)
+        pt = find_bottom_continue_point(items)
+        if pt is None:
+            pt = ROOM_COMPLETE_CONTINUE_FALLBACK
+            print(f"[RoomComplete] 底部区未 OCR 到「继续」，退回兜底坐标 {pt}。")
+        else:
+            print(f"[RoomComplete] OCR 命中底部「继续」{pt}，点击离开结算页。")
+        ctrl.post_click(pt[0], pt[1]).wait()
+        if not self.hub.sleep(0.9):
+            return False
+        return True
+
+
 class BossFloorStepAct(CustomAction):
     """阶段 5：第 12 层（房间 12 OF 12）专属动作：不开小地图，直走向上点击「最终头目」并长按「长按进入战斗」。"""
 
@@ -4589,6 +4725,7 @@ def register_all_custom_components(resource: Resource, hub: RuntimeHub) -> None:
         "ChooseUniquePathAct": ChooseUniquePathAct(hub),
         "ExploreNormalFloorAct": ExploreNormalFloorAct(hub),
         "SelectAndOpenChestAct": SelectAndOpenChestAct(hub),
+        "RoomCompleteContinueAct": RoomCompleteContinueAct(hub),
         "BossFloorStepAct": BossFloorStepAct(hub),
         "PressToFightConfirmAct": PressToFightConfirmAct(hub),
         "LeaveCompletedMonumentAct": LeaveCompletedMonumentAct(hub),

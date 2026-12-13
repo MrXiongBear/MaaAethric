@@ -150,9 +150,9 @@
       "param": {
         "roi": [
           160,
-          300,
+          240,
           400,
-          220
+          480
         ],
         "expected": [
           "房间攻略完成"
@@ -160,14 +160,9 @@
       }
     },
     "action": {
-      "type": "Click",
+      "type": "Custom",
       "param": {
-        "target": [
-          260,
-          1125,
-          200,
-          60
-        ]
+        "custom_action": "RoomCompleteContinueAct"
       }
     },
     "post_delay": 200,

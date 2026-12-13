@@ -1,5 +1,34 @@
 # CHANGELOG
 
+## v1.1.4 — 2026-12-13
+
+v1.1.3 实机跑出来的**弹窗动画抢跑**：索尔、狄蜜特各连栽两次，肉眼确认碑可进、弹窗刚出来就被判失败。
+
+```
+20:30:30 [Travel] 自动寻路已精准停稳在 索尔纪念碑！
+20:30:31 [OpenMonument] 定位不到下方活动卡（无活动卡文案、无「长按进入」、也无「继续」），不再盲点固定坐标，放弃本次开启。
+```
+
+### 根因
+`overworld.json` 里 `ClickMonumentFloatingTag` 的 `post_delay` 只有 300ms、`SelectEventCardAndLongPress` 的 `pre_delay` 是 0：弹窗顶部「大纪念碑」刚画出来就触发了 `SelectEventCardAndOpenAct.run()`，此时下半截活动卡与粉色「长按进入」还没渲染。v1.1.3 删掉盲点 880 之后，首帧扫不到元素就直接放弃，整条链路不到 1 秒（同一秒内连打两条放弃日志）。
+
+### 修复
+- **弹窗内容就绪等待（`SelectEventCardAndOpenAct._await_modal_ready`）**：进门动作开头先等弹窗渲染，最多 `2.5s`、每 `0.35s` 重截一帧；只要当前帧命中任一项即算就绪——(a) 下卡活动文案（`SCRUUG`/`FROSTFALLEN`/`CHAPTER`）或「默认模式」，(b)「长按进入」文案或粉色「长按进入」按钮，(c) 单卡「继续」按钮——就绪后再稳 `0.25s` 才正式定位下卡。只有标题「大纪念碑」**不算**就绪。
+- **超时诊断**：等满 2.5s 仍无可用元素才放弃，放弃前把最后一帧落盘到 `logs/smoke/live_modal_locate_failed.png` 并打印该帧全部 OCR 文本（以后游戏若换新文案，一眼就能看出是什么）。仍然不盲点固定坐标。
+- **pipeline 延迟（`resource/pipeline/overworld.json`）**：`SelectEventCardAndLongPress` 的 `pre_delay` 由 `0` 调到 `400`ms，减少无意义的首帧空轮询。
+- **退塔确认框实机复核**：v1.1.3 的 OCR 兜底在 20:31:14 经实战验证——`leave_confirm_yes.png` 实机只有 **0.26** 分（模板对版式绑得太死），OCR 一次点中 `(497, 706)` 成功退出 13 层。本轮不改逻辑，仅留档：模板分数低不等于画面不同，确认按钮位置以 OCR 为准。
+
+### 新增单测（`main.py --test-013`）
+- `[8]` 弹窗动画竞态：喂入「空白帧 → 仅标题帧 → 完整双卡面板 → 完整双卡面板」，断言动作不抢跑、等到第 3 帧完整面板后才点下卡（落点 `(408, 825)`）。
+- `[9]` 半截弹窗超时：只有标题的半截面板喂满 2.5s，断言放弃、落盘 `live_modal_locate_failed.png`，且绝不盲点写死的 `880`。
+
+### 变更
+- 版本号 1.1.3 → 1.1.4（`gui/server.py`、`scripts/build_release.py` 默认值、`start.cmd`、`MaaAethric.vbs`、`README.md`、`docs/ARCHITECTURE.md`）。
+
+### 验收
+- 开发树 `python main.py --test-all`：15 组全绿（14 个套件 + GUI 薄壳 69 项），退出码 0。
+- **发布包中文路径验收**：`dist/MaaAethric_v1.1.4_win64.zip` 解压到 `E:\验收中文路径\MaaAethric_v1.1.4\`，包内 `.\start.cmd --list-modes` 与 `.\start.cmd --test-all` 均退出码 0。
+
 ## v1.1.3 — 2026-12-13
 
 实机抓到一个连环 Bug：以斯拉误进 `房间 1 OF 13` 后退塔失败，Phase 7 又反复重开同一座碑，整夜空转。日志把因果链拍得很清楚——**进错 13 层 → 退塔没点掉二次确认 → 退塔失败没人管**。顺带修掉抽屉冷却忽略「小时」的解析 bug，并对 `resource/image/` 做了一次全量模板体检。
