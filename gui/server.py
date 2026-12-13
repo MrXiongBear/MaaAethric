@@ -35,7 +35,7 @@ BASE_DIR = GUI_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.3"
 STATIC_DIR = GUI_DIR / "static"
 STATE_DIR = BASE_DIR / "state"
 LOGS_DIR = BASE_DIR / "logs"
@@ -499,15 +499,19 @@ def _record_browser(proc: subprocess.Popen[Any], mode: str) -> None:
         _BROWSER_MODE = mode
 
 
-def find_app_window_pid(needle: str = "MaaAethric") -> Optional[int]:
+def find_app_window_pid(needle: str = "") -> Optional[int]:
     """枚举顶层窗口，返回标题含 needle 的可见窗口所属进程号（找不到返回 None）。
 
     为什么不只看 msedge 进程句柄：实机 2026-12-12 验证到 Edge 启动器会把活移交给已有
     browser 进程后自己退出（poll() 立刻非 None），窗口却明明还在——只看句柄会误判「窗口已关」。
-    窗口标题来自页面 <title>（MaaAethric v1.1.1），比启动器进程更接近用户看到的事实。
+    窗口标题来自页面 <title>（MaaAethric v1.1.3），比启动器进程更接近用户看到的事实。
+
+    needle 可用 MAA_GUI_WINDOW_NEEDLE 覆盖：自检用独有探针，免得把桌面上真实打开的另一份
+    GUI 窗口当成自己这个实例的窗口（否则「关窗即停机」的断言永远等不到后端退出）。
     """
     if os.name != "nt":
         return None
+    needle = needle or os.environ.get("MAA_GUI_WINDOW_NEEDLE", "").strip() or "MaaAethric"
     user32 = ctypes.windll.user32
     found: list[int] = []
     enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)

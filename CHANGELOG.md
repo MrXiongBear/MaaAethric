@@ -1,5 +1,77 @@
 # CHANGELOG
 
+## v1.1.3 — 2026-12-13
+
+实机抓到一个连环 Bug：以斯拉误进 `房间 1 OF 13` 后退塔失败，Phase 7 又反复重开同一座碑，整夜空转。日志把因果链拍得很清楚——**进错 13 层 → 退塔没点掉二次确认 → 退塔失败没人管**。顺带修掉抽屉冷却忽略「小时」的解析 bug，并对 `resource/image/` 做了一次全量模板体检。
+
+### 修复
+- **双选项下卡偏进 13 层普通模式（`SelectEventCardAndOpenAct._compute_lower_card_center`）**：实机同款面板对比，瓦肯的「长按进入」在 `y=978`、以斯拉在 `y=1062`（面板整体低 84px），旧的固定回退点 `(408, 880)` 在以斯拉上刚好压进上卡「大纪念碑·以默认模式进入」，直接把人送进 13 层。现在只认实景证据：① OCR 命中下卡文案（`SCRUUG` / `FROSTFALLEN` / `CHAPTER`，只认全大写卡名，排除卡内小写正文，多行命中取最下面那行）；② 用当前画面「长按进入」按钮的实时 `y` 向上反推 130px；③ 「默认模式」锚点下方确有文字时才取最近一行 +40px；④ 全都不成立就把画面按单卡「大纪念碑」面板处理走「继续」，连「继续」都没有则关掉弹窗判失败——写死的 `880` 已删除。
+- **退塔弹窗没点「确认」（`exit_monument_room`）**：实机连点 3 次左上「离开」全失败——「离开纪念碑」确认框其实已经弹出，但 `leave_confirm_yes.png` 对版式绑得太死没命中，循环只会反复点被弹窗遮住的 `(53,148)`。模板未命中时改走 OCR 兜底（`find_leave_confirm_click_point`）：直接找画面上的「确认 / 确定」按钮点下去，排除「取消 / 否 / 返回」，且要求画面带「离开纪念碑 / 确定要离开」标题，避免在通关结算页乱点。
+- **确认框被误判成通关页（`classify_screen_state`）**：旧实现只看「离开纪念碑」字样，把退塔弹窗判成 `monument_room:monument_complete`，`ScreenGuard` 于是把它当成「已在关卡内」交回断点续打，退塔永远退不出去。新增 `monument_room:leave_confirm` 分支并让它先于通关页判定（通关页没有确认/取消按钮，不受影响）。
+- **退塔失败仍落 Phase 7 空转（`main.py`）**：旧调用方全部忽略 `exit_monument_room` 的返回值，退塔失败照样进 Phase 7，冷却一到又开同一座碑。新增 `exit_monument_room_or_abort()`：连试 3 次仍在关卡内就落盘 `logs/smoke/leave_room_failed.png`、把原因写进 `hub.fatal_reason`，Phase 1 开塔后、Phase 2-6 的 ModeCheck/卡死熔断/已失败碑处、以及主循环顶部检测到即带原因安全停机。
+- **抽屉冷却忽略「小时」（`parse_drawer_cd_minutes`）**：正则只写了 `(\d+)\s*分`，`1 小时 50 分钟` 被算成 50 分钟（`sync_remaining_from_game` 跟着写错），`1 小时 1 分钟` 被截成 1 分钟误判就绪，`2 小时` 整点连「分」字都没有直接返回 `None` 也当就绪。现在小时与分钟分别解析再相加；抽屉行改由 `collect_drawer_cd` 收集该行附近所有「含时/分且带数字」的 OCR 文本、按 x 拼接后统一解析，兼容整框、拆框与整点冷却。
+
+### 新增单测（`main.py --test-013`）
+- 冷却解析：`1分钟->1(就绪) / 45->45 / 1小时50分钟->110 / 1小时1分钟->61(冷却) / 2小时->120(冷却)`；抽屉拆框 `「1 小时」+「50 分钟」->110`、整点 `2 小时->120`、跨行冷却不误取。
+- 下卡文案判定：卡内小写正文 `Scruug has filled this monument` 不命中、全大写卡名命中、多行取最下。
+- 用实机面板样本 `live_modal_card_selected.png` 与人造「整体下移 84px」变体跑完整 `SelectEventCardAndLongPress`：基准面板点中下卡标题 `y≈826`、下移后跟到 `y≈910`，两处都不再落回写死的 `880`。
+- 退塔确认框：构造「模板漏检但 OCR 可读」的画面（确认按钮挪出模板 ROI，实测模板分 0.06），断言点完 `(53,148)` 后点了 OCR 找到的「确认」并成功退回大地图；`classify_screen_state` 判成 `monument_room:leave_confirm` 而非 `monument_complete`。
+- 退塔熔断：连试仍留在关卡内时 `exit_monument_room_or_abort` 返回 `False`、写入 `hub.fatal_reason`、落盘现场截图。
+
+### 变更
+- 版本号 1.1.2 → 1.1.3（`gui/server.py`、`scripts/build_release.py` 默认值、`start.cmd`、`MaaAethric.vbs`、`README.md`、`docs/ARCHITECTURE.md`）。
+
+### 模板体检（游戏更新后）
+用更新后的现场图（`logs/smoke/` 今日实机图 + 现从 MuMu `127.0.0.1:16384` 截的大地图 `scene_overworld` / 世界地图 `scene_worldmap`）对 `resource/image/*.png` 逐张跑多尺度（1.0 / 0.5 / 0.75 / 1.25 / 1.5）匹配：
+
+| 模板 | 对应场景 | 最高分 | 判定 |
+| --- | --- | --- | --- |
+| `btn_close_x.png` | `live_modal_card_selected.png` | 0.996 | 正常 |
+| `btn_leave_room.png` | `live_floor_11_platform_graph.png` | 0.967 | 正常 |
+| `btn_map_locate.png` | `scene_worldmap.png` | 1.000 | 正常 |
+| `btn_minimap.png` | `live_room1_entered.png` | 0.903 | 正常 |
+| `btn_world_map.png` | `scene_overworld.png` | 0.970 | 正常 |
+| `dpad_up.png` | `live_room1_entered.png` | 0.995 | 正常 |
+| `dpad_down.png` | `live_room1_entered.png` | 0.992 | 正常 |
+| `dpad_left.png` | `live_room1_entered.png` | 0.948 | 正常 |
+| `dpad_right.png` | `live_room1_entered.png` | 0.927 | 正常 |
+| `leave_confirm_yes.png` | `sample_leave_confirm.png` | 1.000 | 正常 |
+| `map_ezra.png` | `scene_worldmap.png` | 0.889 | 正常 |
+| `minimap_close_x.png` | `live_minimap_nav.png` | 0.924 | 正常 |
+| `minimap_player.png` | `live_minimap_nav.png` | 0.857 | 正常 |
+| `btn_resume_journey.png` | — | 0.707（参考） | 未测：寻路未暂停，「继续旅程」不出现 |
+| `btn_travel_here.png` | — | 0.337（参考） | 未测：世界地图未选中图钉，「旅行至此」不出现 |
+| `map_vulcan.png` | — | 0.349（参考） | 未测：只露半截在图外，需平移世界地图 |
+| `map_thor.png` | — | 0.385（参考） | 未测：不在当前视野 |
+| `map_demeter.png` | — | 0.534（参考） | 未测：不在当前视野 |
+
+结论：**13 张正常、0 张掉分**，其余 5 张是「当前画面里没有这个元素」而非模板漂移，**一律不重裁**（`map_ezra` 同族 0.889 说明这批 map 模板是同一游戏版本截的，另外三张只是没出现在视野里）。
+
+### 验收
+- `python main.py --test-all`：15 组全绿（含 GUI 薄壳 69 项），退出码 0。
+- 实机以斯拉面板：下卡定位改按 OCR 卡名 + 「长按进入」实时 `y` 反推，不再进 13 层；退塔确认框模板漏检时由 OCR 点「确认」成功退回大地图（离线用实机图复现该画面并断言）。
+
+## v1.1.2 — 2026-12-13
+
+实机 v1.1.1 第 5 层日志抓到的最后一截横跳：6 只怪其实全打完了，脚本还在 P2↔P3 之间跳了 8 次、白烧 26 秒才触发仲裁。根因是击杀账本被拒帧吞掉，改动全部落在 `custom/floor_navigator.py`，主循环逻辑未变。
+
+### 修复
+- **拒帧吞掉击杀计数（`sync_from_minimap_graph`）**：旧实现无论本帧是否采信都执行 `kills_since_sync = 0`。实机 00:25:09 首帧记下 6 只；00:25:25 打完第 1 只开图只扫到 2 只被判脏帧后，击杀账被清零、`prev_monster_total` 继续冻在 6，之后每杀一只「本轮已击杀」永远只剩 1。等 6 只全清完（00:26:55），真正的 0 绿边帧被自己的账本拒掉，卡在 P2↔P3 横跳 8 步（26 秒）直到 `zero_frames >= 2` 仲裁才放行进门。现在只有采信本帧（刷新了 `prev_monster_total`）才清零击杀账，拒帧时按实际击杀累计保留，并在日志里打印保留值。
+- **参考怪数不收敛（`sync_from_minimap_graph`）**：新增逐帧递减跟踪（`last_reported_total` / `decrease_streak`）。连续 2 帧小地图都报「非零且一致下降」（实机 6→4→3→2→1→0 那种逐帧递减）时按可信收敛处理，让 `prev_monster_total` 跟进，不再永远冻在首帧最大值。
+- **封边后格级兜底继续往回跳（`record_hop` / `next_platform_move`）**：检测到石台乒乓 P2↔P3 时，除了格子级封锁（跨帧保留，6s TTL）同时写台号级 `blocked_platform_edges`，并置 `pingpong_verify_pending` 请求主循环立刻开一次小地图核对；`next_platform_move` 的兜底步进原来只查台号级，现在统一走 `_edge_is_blocked`（台号级 ∪ 格子级），封完边不会再沿反方向兜底连跳 5 次。`custom/maa_custom.py` 的 `_need_relocalize()`、`run()` 与 `_relocalize_minimap()` 已接入该请求（开图核对后一次性消费）。
+
+### 新增单测（`main.py --test-004`）
+- `[11]` 扩写：乒乓判定同时写台号级+格子级；`pingpong_verify_pending` 请求一次性消费；封边后兜底（BFS 无路）不再返回被封的 `right`；只剩格子级封锁（模拟 `sync` 清空台号级后的真实状态）时兜底同样避开。
+- `[14]` 新增：6 只怪 → 打完 1 只只扫到 2 只（脏帧，击杀账必须保留）→ 其余 5 只陆续清完（累计 6 杀）→ 首帧 0 绿边必须直接采信（旧实现被拒）；以及 6→4→3 连续递减时 `prev_monster_total` 跟进收敛。
+- **GUI 自检可重复性（`gui/test_gui.py` + `gui/server.py`）**：自检拉起的后端原来按标题含 `MaaAethric` 枚举窗口判活，桌面上同时开着用户自己的 GUI（例如还在挂 v1.1.1 那一轮）时会把它当成「自己的窗口还在」，`浏览器进程退出后 20 秒内后端自动退出` 与 `后端退出码为 0` 两项必红（v1.1.1 的 HEAD 上同样必红）。现在自检子进程带独立的 `MAA_GUI_WINDOW_NEEDLE` 探针，生产默认值仍是 `MaaAethric`，行为不变。
+
+### 变更
+- 版本号 1.1.1 → 1.1.2（`gui/server.py`、`scripts/build_release.py` 默认值、`start.cmd`、`MaaAethric.vbs`、`README.md`、`docs/ARCHITECTURE.md`）。
+
+### 验收
+- `python main.py --test-all`：14 组全绿（含 GUI 薄壳 69 项），退出码 0。
+- 产出 `dist/MaaAethric_v1.1.2_win64.zip`（含包内运行时 `import cv2, numpy, maa` 自检）。
+
 ## v1.1.1 — 2026-12-12
 
 实机 v1.1 日志抓到的 1 个必现崩溃 + 2 个核心逻辑 Bug + 2 个 GUI 体验问题，全部补了离线单测。

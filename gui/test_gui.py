@@ -129,6 +129,9 @@ def launch_server(
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    # 自检独占的窗口标题探针：桌面上可能同时开着用户真实的 GUI，靠 "MaaAethric" 枚举窗口
+    # 会把它当成「自己这个实例的窗口还在」，关窗即停机的断言就永远等不到退出。
+    env["MAA_GUI_WINDOW_NEEDLE"] = f"MaaAethricSELFTEST-{os.getpid()}"
     env.update(extra_env)
     argv = [
         sys.executable,

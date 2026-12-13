@@ -51,16 +51,25 @@ from custom.maa_custom import (
     RuntimeHub,
     SelectEventCardAndOpenAct,
     classify_screen_state,
+    collect_drawer_cd,
     correct_room1_misread,
     daily_slot_remaining,
     detect_world_map_ui,
+    drawer_row_is_ready,
     exit_monument_room,
+    exit_monument_room_or_abort,
+    find_enter_button_point,
+    find_lower_card_text_point,
+    find_leave_confirm_click_point,
     find_close_x_button,
     floor1_evidence,
+    has_leave_room_button,
     install_click_jitter,
     is_clean_overworld_image,
     is_wrong_monument_mode,
+    parse_drawer_cd_minutes,
     register_all_custom_components,
+    texts_hint_leave_confirm,
 )
 from custom.mock_controller import MockScreenshotController
 from custom.modes import DEFAULT_MODE, apply_mode, describe_mode, list_modes, load_mode
@@ -266,24 +275,30 @@ def run_task_interruptible(
 # ==================== 开机画面自检与安全复位护栏 ====================
 
 
-def inspect_live_screen(tasker: Tasker, ctrl: Any, hub: RuntimeHub) -> tuple[np.ndarray, dict[str, Any]]:
-    """截取当前画面并运行全屏 OCR + 模板分类，返回 (720p图像, classify_screen_state结果)。"""
-    img = ensure_720p(ctrl.post_screencap().wait().get())
+def ocr_screen_items(
+    tasker: Tasker, hub: RuntimeHub, img: np.ndarray
+) -> list[tuple[str, list[int], float]]:
+    """跑一次全屏 OCR，返回 [(text, [x,y,w,h], score), ...]（供退塔确认框兜底共用）。"""
     ocr_job = tasker.post_recognition(JRecognitionType.OCR, JOCR(roi=(0, 0, 720, 1280)), img)
     while not ocr_job.done:
         check_stop_signal(hub, tasker)
         time.sleep(0.1)
 
-    ocr_items: list[tuple[str, list[int], float]] = []
+    items: list[tuple[str, list[int], float]] = []
     det = ocr_job.get()
     if det and det.nodes:
         for nd in det.nodes:
             if nd.recognition and nd.recognition.all_results:
                 for r in nd.recognition.all_results:
                     if r.text:
-                        ocr_items.append((r.text, list(r.box), float(r.score)))
+                        items.append((r.text, list(r.box), float(r.score)))
+    return items
 
-    info = classify_screen_state(img, ocr_items, hub.templates_dir)
+
+def inspect_live_screen(tasker: Tasker, ctrl: Any, hub: RuntimeHub) -> tuple[np.ndarray, dict[str, Any]]:
+    """截取当前画面并运行全屏 OCR + 模板分类，返回 (720p图像, classify_screen_state结果)。"""
+    img = ensure_720p(ctrl.post_screencap().wait().get())
+    info = classify_screen_state(img, ocr_screen_items(tasker, hub, img), hub.templates_dir)
     return img, info
 
 
@@ -1789,7 +1804,32 @@ def run_test_004(config: dict[str, Any]) -> bool:
     assert (int(c0[0]) // 40, int(c0[1]) // 40, "right") in pp_nav.blocked_edge_cells
     assert (int(c1[0]) // 40, int(c1[1]) // 40, "left") in pp_nav.blocked_edge_cells
     assert (int(c0[0]) // 40, int(c0[1]) // 40, "up") not in pp_nav.blocked_edge_cells, "不得封锁无关方向"
-    print(f"  [11] P0↔P1 来回 3 次判定乒乓，只封锁 right/left 两条边（累计 {pp_nav.pingpong_blocks} 次）[PASS]")
+    # v1.1.2：台号级必须同步封锁（否则 sync 清掉台号级后只剩格子级，兜底看不见）
+    assert (0, "right") in pp_nav.blocked_platform_edges
+    assert (1, "left") in pp_nav.blocked_platform_edges
+    assert (0, "up") not in pp_nav.blocked_platform_edges, "不得封锁无关方向"
+    # v1.1.2：封边后请求立即开一次小地图核对（封边可能锁死唯一通路）
+    assert pp_nav.pingpong_verify_pending is True, "封边后必须请求开图核对"
+    assert pp_nav.take_pingpong_verify() is True
+    assert pp_nav.take_pingpong_verify() is False, "请求必须一次性消费"
+
+    # v1.1.2：封边后的格级兜底不得再往回跳（旧实现只查台号级，封完还连跳 5 次）
+    # pp_nav 只剩 P0→P1 这一条通路且已被乒乓封死：BFS 无路，兜底必须绕过 right
+    assert pp_nav.next_platform_move({d: True for d in ("up", "left", "right", "down")}) == "down", (
+        "封边后兜底仍沿 right 往回跳"
+    )
+    # 现实里 sync_from_minimap_graph 每帧都会清空台号级封锁，只留格子级(6s TTL)：
+    # 这种情况兜底也必须看得到（这正是旧实现的漏洞）
+    cell_only = FloorNavigator()
+    cell_only.sync_from_minimap_graph(graph_of(2))
+    cell_only.mark_platform_edge_blocked(0, "right")
+    cell_only.blocked_platform_edges.clear()
+    dir_cell = cell_only.next_platform_move({d: True for d in ("up", "left", "right", "down")})
+    assert dir_cell != "right", f"只剩格子级封锁时兜底仍选了 right: {dir_cell}"
+    print(
+        f"  [11] P0↔P1 来回 3 次判定乒乓，台号级+格子级同时封锁 right/left（累计 {pp_nav.pingpong_blocks} 次）；"
+        f"封边后请求开图核对、格级兜底不再往回跳 [PASS]"
+    )
 
     # [12] 「0 怪 vs 队列非空」仲裁：连续 2 帧零绿边 + 画面无怪标签 → 清队列放行
     arb = FloorNavigator()
@@ -1819,6 +1859,48 @@ def run_test_004(config: dict[str, Any]) -> bool:
     assert stale.monster_platforms == {0: [(70, 300)]}, stale.monster_platforms
     assert stale._choose_target_platform_set() == {0}, "清怪阶段 BFS 目标必须是怪点石台"
     print("  [13] 清层后重扫到活怪 -> 撤销清层标记、BFS 目标回到怪点石台 [PASS]")
+
+    # [14] v1.1.2 回归：不可信帧吞掉击杀账 → 真 0 绿边帧被自己的账本拒掉（P2↔P3 横跳 26s）
+    # （实机 00:25:09 首帧 6 只；00:25:25 打完 1 只后只扫到 2 只被判脏帧；
+    #  old 代码在拒帧时把 kills_since_sync 清零，之后每轮击杀只记 1、基准冻在 6，
+    #  00:26:55 真 0 绿边帧被拒 → P2↔P3 横跳 8 次 26 秒才触发仲裁）
+    six_monsters = {i: [(70 + i * 90, 300)] for i in range(6)}
+    ledger = FloorNavigator()
+    ledger.sync_from_minimap_graph(graph_of(6, monsters=six_monsters))
+    assert ledger.prev_monster_total == 6 and ledger.kills_since_sync == 0
+    ledger.mark_monster_defeated_on_platform()
+    assert ledger.kills_since_sync == 1
+    # 打完第 1 只开图只扫到 2 只（面板淡入未完成）：本帧必须拒，且击杀账不得被清零
+    ledger.sync_from_minimap_graph(graph_of(6, monsters={0: [(70, 300)], 1: [(160, 300)]}))
+    assert ledger.kills_since_sync == 1, "拒帧把击杀功劳清零（v1.1.2 修的 Bug）"
+    assert ledger.prev_monster_total == 6, "不可信帧不得刷新基准怪数"
+    # 其余 5 只陆续清完：击杀账必须累计到 6，而不是永远只剩 1
+    for _ in range(5):
+        ledger.mark_monster_defeated_on_platform()
+    assert ledger.kills_since_sync == 6, ledger.kills_since_sync
+    # 真正清完后的首帧 0 绿边必须直接采信（旧实现会因基准冻在 6、击杀账只剩 1 而拒帧）
+    ledger.sync_from_minimap_graph(graph_of(6), room_has_monster_tag=False)
+    assert ledger.zero_parse_streak == 1, "首帧 0 怪未被采信，仍被拒帧横跳"
+    assert ledger.prev_monster_total == 0
+    assert ledger.kills_since_sync == 0, "采信后击杀账才清零"
+    ledger.sync_from_minimap_graph(graph_of(6), room_has_monster_tag=False)
+    assert ledger.minimap_verified_clear is True, "连续 2 帧可信 0 怪应确认清层"
+
+    # 逐帧递减收敛：6→4→3 连续 2 帧一致下降，基准必须跟进，不能一直冻在首帧最大值
+    conv = FloorNavigator()
+    conv.sync_from_minimap_graph(graph_of(6, monsters=six_monsters))
+    conv.sync_from_minimap_graph(
+        graph_of(6, monsters={0: [(70, 300)], 1: [(160, 300)], 2: [(250, 300)], 3: [(340, 300)]})
+    )
+    assert conv.prev_monster_total == 6 and conv.decrease_streak == 1
+    conv.sync_from_minimap_graph(
+        graph_of(6, monsters={0: [(70, 300)], 1: [(160, 300)], 2: [(250, 300)]})
+    )
+    assert conv.decrease_streak == 2
+    assert conv.prev_monster_total == 3, f"连续递减后基准未跟进收敛: {conv.prev_monster_total}"
+    print(
+        "  [14] 拒帧保留击杀账（6 杀累计到底）；首帧 0 绿边直接采信；6→4→3 递减时基准跟进收敛 [PASS]"
+    )
 
     print("========== [TEST-004] 全部断言通过！ ==========\n")
     return True
@@ -2561,9 +2643,19 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
     # ITEM-007：13 层纪念碑变体下楼层号 OCR 不稳时，ClearActiveMonument 会在「已在内部」
     # 分支里快速返回而不推进（实测空转 2 小时），用连续快速返回次数做卡死熔断
     fast_return_streak = 0
+    # 退塔二次确认框的 OCR 兜底：模板 leave_confirm_yes.png 漏检时靠它找「确认」按钮
+    ocr_fn = lambda im: ocr_screen_items(tasker, hub, im)  # noqa: E731
+
+    def leave_room_or_stop() -> Optional[str]:
+        """退塔；失败则返回停机原因（调用方直接 return 它），成功返回 None。"""
+        if exit_monument_room_or_abort(ctrl, hub, ocr_items=ocr_fn):
+            return None
+        return hub.fatal_reason
 
     while True:
         check_stop_signal(hub, tasker)
+        if hub.fatal_reason:
+            return hub.fatal_reason
         opened_before = len(hub.state.round_state.get("opened_monuments", []))
         opened_this_round = 0
         entered_slots_this_round = 0
@@ -2607,6 +2699,10 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
                 entered_level = False
                 for open_try in range(2):
                     ok, _ = run_task_interruptible(tasker, hub, "OpenSingleMonument")
+                    # 进塔后 ModeCheck 发现误进普通模式且退塔失败时，hub 会记下 fatal_reason：
+                    # 直接停机，绝不再落进 Phase 2 → Phase 7 无限重开同一座碑
+                    if hub.fatal_reason:
+                        return hub.fatal_reason
                     if ok:
                         opened_this_round += 1
                         break
@@ -2656,7 +2752,9 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
                         )
                         if cur_m:
                             hub.state.mark_monument_failed(cur_m)
-                        exit_monument_room(ctrl, hub)
+                        fatal = leave_room_or_stop()
+                        if fatal:
+                            return fatal
                         hub.state.set_current_monument(None)
                         recover_to_clean_overworld(tasker, ctrl, hub)
                         continue
@@ -2666,7 +2764,9 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
                             f"[Phase 2-6] 当前关卡所属纪念碑 [{cur_m}] 本轮已记为失败/跳过，"
                             f"强制点击「离开」退塔，绝不无限重进同一座碑。"
                         )
-                        exit_monument_room(ctrl, hub)
+                        fatal = leave_room_or_stop()
+                        if fatal:
+                            return fatal
                         hub.state.set_current_monument(None)
                         recover_to_clean_overworld(tasker, ctrl, hub)
                         continue
@@ -2689,7 +2789,9 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
                         )
                         if cur_name:
                             hub.state.mark_monument_failed(cur_name)
-                        exit_monument_room(ctrl, hub)
+                        fatal = leave_room_or_stop()
+                        if fatal:
+                            return fatal
                         hub.state.set_current_monument(None)
                         recover_to_clean_overworld(tasker, ctrl, hub)
                         fast_return_streak = 0
@@ -2721,7 +2823,9 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
                     )
                     if slot_m:
                         hub.state.mark_monument_failed(slot_m)
-                    exit_monument_room(ctrl, hub)
+                    fatal = leave_room_or_stop()
+                    if fatal:
+                        return fatal
                     hub.state.set_current_monument(None)
                     recover_to_clean_overworld(tasker, ctrl, hub)
                     continue
@@ -2784,6 +2888,145 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
     return "主循环已退出"
 
 
+def run_test_013(config: dict[str, Any]) -> bool:
+    """单元测试（v1.1.3）：下卡定位 / 退塔确认框 OCR 兜底 / 退塔失败熔断停机 / 小时级冷却解析。"""
+    print("\n========== [TEST-013] 下卡定位·退塔确认兜底·熔断停机·小时级冷却 ==========")
+
+    # [1] 抽屉冷却：小时段必须完整解析（旧实现只认「分」，1 小时 50 分钟被截成 50 分钟）
+    for text, expect in [
+        ("1 分钟", 1),
+        ("45 分钟", 45),
+        ("1 小时 50 分钟", 110),
+        ("1小时1分钟", 61),
+        ("2 小时", 120),
+        ("刷新剩余时间", None),
+        ("冷却中", None),
+    ]:
+        got = parse_drawer_cd_minutes(text)
+        assert got == expect, f"{text!r} 期望 {expect}, 实际 {got}"
+    assert drawer_row_is_ready(1) is True
+    assert drawer_row_is_ready(61) is False and drawer_row_is_ready(120) is False
+    print(
+        "  [1] 冷却解析: 「1分钟」->1 就绪 / 「45分钟」->45 / 「1小时50分钟」->110 / "
+        "「1小时1分钟」->61 冷却中 / 「2小时」->120 冷却中 [PASS]"
+    )
+
+    # [2] 抽屉行可能把「1 小时」「50 分钟」拆成两框，整点冷却只有「2 小时」
+    row_items = [
+        ("以斯拉纪念碑", [260, 900, 200, 30], 1.0),
+        ("1 小时", [300, 940, 90, 24], 1.0),
+        ("50 分钟", [400, 940, 90, 24], 1.0),
+    ]
+    assert collect_drawer_cd(row_items, 915) == 110, collect_drawer_cd(row_items, 915)
+    assert (
+        collect_drawer_cd(
+            [("以斯拉纪念碑", [260, 900, 200, 30], 1.0), ("2 小时", [300, 940, 90, 24], 1.0)], 915
+        )
+        == 120
+    )
+    assert collect_drawer_cd(row_items, 300) is None, "别的行的冷却不能算进来"
+    print("  [2] 抽屉行聚合: 拆框「1 小时」+「50 分钟」->110 / 整点「2 小时」->120 / 跨行不误取 [PASS]")
+
+    # [3] 下卡文案：正文小写叙述句排除，全大写卡名命中，多行命中取最下面那行
+    def _box(cy: int) -> list[int]:
+        return [264, cy - 14, 343, 28]
+
+    assert find_lower_card_text_point([("Scruug has filled this monument", _box(862), 1.0)]) is None
+    pt = find_lower_card_text_point(
+        [
+            ("FROSTFALLEN: CHAPTER7", _box(759), 0.81),
+            ("MONUMENTOFSCRUUG", _box(826), 0.99),
+            ("Scruug has filled this monument", _box(862), 0.98),
+        ]
+    )
+    assert pt is not None and pt[1] == 826, pt
+    btn = find_enter_button_point([("长按进入", [500, 1044, 113, 32], 1.0)])
+    assert btn is not None and btn[1] == 1060, btn
+    print(f"  [3] 下卡文案: 正文句排除 / 全大写卡名命中 y={pt[1]} / 「长按进入」按钮 y={btn[1]} [PASS]")
+
+    # [4] 以斯拉面板整体低 84px：落点必须跟着实时画面走，绝不再硬点固定 880
+    mock_ctrl = MockScreenshotController()
+    _, _, tasker, hub = build_maa_engine(config, controller=mock_ctrl)
+    room_img = ensure_720p(read_image_unicode(sample_path("wrong_mode_entered.png")))
+    hi_modal = ensure_720p(read_image_unicode(sample_path("live_modal_card_selected.png")))
+    low_modal = np.zeros_like(hi_modal)
+    low_modal[:480] = hi_modal[:480]
+    low_modal[480:1200] = hi_modal[396:1116]  # 面板整体下移 84px（以斯拉实机排版）
+    for tag, sample, lo, hi in [
+        ("基准面板", hi_modal, 800, 850),
+        ("整体下移 84px 面板", low_modal, 890, 930),
+    ]:
+        # 进门面板用来定卡片落点；点中卡片后画面切到房间（判定进塔成功）
+        mock_ctrl.set_image(sample)
+        mock_ctrl.on_click_hook = lambda x, y: room_img
+        mock_ctrl.clear_events()
+        ok_m, _ = run_task_interruptible(
+            tasker, hub, "SelectEventCardAndLongPress", {"SelectEventCardAndLongPress": {"next": []}}
+        )
+        mock_ctrl.on_click_hook = None
+        clicks = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
+        hit = [c for c in clicks if lo <= c[1] <= hi]
+        lps = [e for e in mock_ctrl.events if e.kind == "long_press"]
+        assert ok_m, f"{tag} 未开启成功: {clicks}"
+        assert hit, f"{tag} 未点中下卡: {clicks}"
+        assert not any(abs(c[1] - 880) <= 2 for c in clicks), f"{tag} 又落回写死的 880: {clicks}"
+        assert lps, f"{tag} 没有长按「长按进入」"
+    print(
+        "  [4] 下卡定位: 基准面板点中下卡标题 y≈826 / 整体下移 84px 后跟到 y≈910，"
+        "两种排版都不再落回写死的 880 [PASS]"
+    )
+
+    # [5] 退塔二次确认框：模板漏检时必须由 OCR 兜底点「确认」
+    confirm_src = ensure_720p(read_image_unicode(sample_path("sample_leave_confirm.png")))
+    mixed = room_img.copy()
+    band = confirm_src[360:840, 0:570]
+    target = mixed[360:840, 150:720]
+    mask = band.any(axis=2)
+    target[mask] = band[mask]
+    assert has_leave_room_button(mixed, hub.templates_dir) is True, "构造样本必须还带左上角「离开」"
+    assert has_leave_confirm(mixed, hub.templates_dir)["found"] is False, "构造样本必须让模板漏检"
+    ocr_fn = lambda im: ocr_screen_items(tasker, hub, im)  # noqa: E731
+    ocr_pt = find_leave_confirm_click_point(ocr_fn(mixed))
+    assert ocr_pt is not None, "模板漏检时 OCR 必须能兜底找到退塔确认按钮"
+    assert ocr_pt[0] > 620, f"构造样本的确认按钮应落在模板 ROI 之外: {ocr_pt}"
+    overworld_img = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 121550.png")))
+    mock_ctrl.set_image_sequence([mixed, mixed, overworld_img])
+    mock_ctrl.clear_events()
+    hub.fatal_reason = ""
+    assert exit_monument_room(mock_ctrl, hub, max_tries=1, ocr_items=ocr_fn) is True
+    clicks = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
+    assert clicks[0] == (53, 148), clicks
+    assert any(abs(x - ocr_pt[0]) <= 6 and abs(y - ocr_pt[1]) <= 6 for x, y in clicks[1:]), clicks
+    print(
+        f"  [5] 退塔确认兜底: 模板漏检 -> OCR 找到「确认」{ocr_pt} 并点击，成功退回大地图 [PASS]"
+    )
+
+    # [6] 退塔确认框不得再被误判成「纪念碑攻略完成」
+    info = classify_screen_state(confirm_src, ocr_fn(confirm_src), hub.templates_dir)
+    assert info["screen"] == "monument_room" and info["sub_state"] == "leave_confirm", info
+    done_sample = sample_path_opt("live_monument_complete_12f.png")
+    if done_sample is not None:
+        done_img = ensure_720p(read_image_unicode(done_sample))
+        done_info = classify_screen_state(done_img, ocr_fn(done_img), hub.templates_dir)
+        assert done_info["sub_state"] != "leave_confirm", done_info
+    print("  [6] 画面分类: 退塔确认框 -> monument_room:leave_confirm（不再误判 monument_complete）[PASS]")
+
+    # [7] 连试 3 次仍退不出去 -> 保存现场截图 + 写停机原因（绝不回 Phase 7 无限空转）
+    mock_ctrl.set_image_sequence([mixed] * 8)
+    mock_ctrl.clear_events()
+    hub.fatal_reason = ""
+    fatal_png = PROJECT_ROOT / "logs" / "smoke" / "leave_room_failed.png"
+    if fatal_png.exists():
+        fatal_png.unlink()
+    assert exit_monument_room_or_abort(mock_ctrl, hub, max_tries=1, ocr_items=ocr_fn) is False
+    assert hub.fatal_reason, "退塔失败必须写出停机原因"
+    assert fatal_png.exists(), "退塔失败必须落盘现场截图"
+    print(f"  [7] 退塔熔断停机: 现场截图已落盘 + 停机原因「{hub.fatal_reason[:28]}…」[PASS]")
+    hub.fatal_reason = ""
+    print("========== [TEST-013] 全部断言通过！ ==========")
+    return True
+
+
 def run_test_gui() -> None:
     """桌面 GUI 薄壳自检（013）：接口契约 / 配置隔离 / 子进程启停 / 关窗无心跳清理。
 
@@ -2834,6 +3077,11 @@ def main() -> int:
         "--test-012",
         action="store_true",
         help="运行体检修复回归（空转判定 / 中文路径 IO / 模式合并优先级 / 层数双向校验 / 去重函数）",
+    )
+    parser.add_argument(
+        "--test-013",
+        action="store_true",
+        help="运行 v1.1.3 回归（下卡定位 / 退塔确认框 OCR 兜底 / 退塔失败熔断停机 / 小时级冷却解析）",
     )
     parser.add_argument(
         "--test-gui",
@@ -2941,6 +3189,9 @@ def main() -> int:
         ran_any_test = True
     if args.test_012 or args.test_all:
         run_test_012(config)
+        ran_any_test = True
+    if args.test_013 or args.test_all:
+        run_test_013(config)
         ran_any_test = True
     if args.test_gui or args.test_all:
         run_test_gui()

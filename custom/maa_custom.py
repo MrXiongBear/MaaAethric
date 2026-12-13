@@ -13,7 +13,7 @@ import random
 import re
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import cv2
 import numpy as np
@@ -77,15 +77,51 @@ DRAWER_LIST_ROI: tuple[int, int, int, int] = (0, 40, 360, 1140)  # x, y, w, h
 DRAWER_READY_MAX_CD_MIN: int = 2
 
 
+_DRAWER_CD_HOUR_RE = re.compile(r"(\d+)\s*(?:小时|时|h(?![a-z]))", re.IGNORECASE)
+_DRAWER_CD_MIN_RE = re.compile(r"(\d+)\s*(?:分钟|分|m(?![a-z]))", re.IGNORECASE)
+
+
 def parse_drawer_cd_minutes(text: str) -> Optional[int]:
-    """解析抽屉行下方的冷却文本（如「1 分钟」「45 分钟」）；没有倒计时返回 None。"""
-    m = re.search(r"(\d+)\s*分", str(text or ""))
-    return int(m.group(1)) if m else None
+    """解析抽屉行的冷却文本，返回总分钟数；一个时间片段都没有才返回 None。
+
+    实测「不落者协议」只按比例减冷却，长冷却时抽屉显示「1 小时 50 分钟」这种小时+分钟组合。
+    旧实现只认「分」，把小时段整段丢掉——1 小时 50 分钟被当成 50 分钟，「2 小时」整点更是
+    连「分」字都没有，直接返回 None 被当成就绪，脚本就会硬去点还在冷却的碑。
+    """
+    raw = str(text or "")
+    hours = _DRAWER_CD_HOUR_RE.search(raw)
+    minutes = _DRAWER_CD_MIN_RE.search(raw)
+    if hours is None and minutes is None:
+        return None
+    return int(hours.group(1) if hours else 0) * 60 + int(minutes.group(1) if minutes else 0)
 
 
 def drawer_row_is_ready(cd_minutes: Optional[int]) -> bool:
     """冷却粗筛：游戏冷却到点后仍常驻显示「1 分钟」，所以只有 >=2 分钟才算在冷却。"""
     return cd_minutes is None or cd_minutes < DRAWER_READY_MAX_CD_MIN
+
+
+def collect_drawer_cd(
+    items: list[tuple[str, list[int], float]], name_y: float, radius: float = 70.0
+) -> Optional[int]:
+    """在抽屉 OCR 结果里按行收集冷却文本并解析成分钟（兼容整框 / 拆框 / 整点冷却）。"""
+    near = [
+        (b[0], t)
+        for t, b, _ in items
+        if ("时" in t or "分" in t)
+        and re.search(r"\d", t)
+        and abs((b[1] + b[3] / 2) - name_y) < radius
+    ]
+    if not near:
+        return None
+    near.sort(key=lambda p: p[0])
+    merged = parse_drawer_cd_minutes("".join(t for _x, t in near))
+    if merged is not None:
+        return merged
+    return next(
+        (v for v in (parse_drawer_cd_minutes(t) for _x, t in near) if v is not None),
+        None,
+    )
 
 
 def scale_click_offset(offset: tuple[int, int], scale: float) -> tuple[int, int]:
@@ -334,6 +370,8 @@ class RuntimeHub:
         # 紧急中断控制（Ctrl+C 或根目录 STOP.txt）
         self.stop_requested: bool = False
         self.stop_file: Path = self.project_root / "STOP.txt"
+        # 不可恢复的硬错误原因（退塔失败等）：主循环检测到即以非零码安全停机，绝不继续下一轮空转
+        self.fatal_reason: str = ""
 
     def should_stop(self) -> bool:
         """检查是否收到 Ctrl+C 中断请求或根目录存在 STOP.txt 停机文件。"""
@@ -343,6 +381,11 @@ class RuntimeHub:
             self.stop_requested = True
             return True
         return False
+
+    def mark_fatal(self, reason: str) -> None:
+        """记录不可恢复的停机原因（只保留第一条，主循环据此安全停机）。"""
+        if not self.fatal_reason:
+            self.fatal_reason = str(reason)
 
     def sleep(self, seconds: float) -> bool:
         """可中断睡眠：每 0.15s 轮询一次停机信号，若需停机立刻返回 False。"""
@@ -766,6 +809,54 @@ def has_leave_room_button(
     return v >= threshold
 
 
+# v1.1.3 退塔二次确认框：模板 leave_confirm_yes.png 对弹窗版面绑得太死，实机 13 层退塔时
+# 弹窗明明已经弹出却一次都没命中，脚本只会在被弹窗遮住的 (53,148) 上空点。补 OCR 兜底。
+LEAVE_ROOM_BUTTON_PT: tuple[int, int] = (53, 148)
+LEAVE_CONFIRM_TITLE_HINTS: tuple[str, ...] = ("离开纪念碑", "确定要离开", "离开该纪念碑")
+LEAVE_CONFIRM_YES_HINTS: tuple[str, ...] = ("确认", "确定", "是")
+LEAVE_CONFIRM_NO_HINTS: tuple[str, ...] = ("取消", "否", "返回")
+LEAVE_CONFIRM_OCR_Y_MIN: int = 560
+
+
+def texts_hint_leave_confirm(texts: list[str]) -> bool:
+    """纯文本判定：当前画面是否为退塔二次确认框（标题带「离开纪念碑」+ 确认/取消按钮）。"""
+    cleaned = [t.strip() for t in texts]
+    joined = " ".join(cleaned)
+    if "纪念碑攻略完成" in joined:
+        return False
+    if not any(k in joined for k in LEAVE_CONFIRM_TITLE_HINTS):
+        return False
+    if any(k in joined for k in ("确认", "确定", "取消")):
+        return True
+    return any(t in ("是", "否", "好") for t in cleaned)
+
+
+def find_leave_confirm_click_point(
+    items: list[tuple[str, list[int], float]]
+) -> Optional[tuple[int, int]]:
+    """从全屏 OCR 结果里挑出退塔二次确认框的「确认」按钮中心点；找不到返回 None。
+
+    只在画面确实带「离开纪念碑 / 确定要离开」标题时启用，且排除「取消 / 否 / 返回」，
+    免得在通关结算页（同样有「离开纪念碑」按钮，但没有确认/取消按钮）上乱点。
+    """
+    if not texts_hint_leave_confirm([t for t, _, _ in items]):
+        return None
+    best: Optional[list[int]] = None
+    for t, b, _ in items:
+        txt = t.strip().replace(" ", "")
+        if not txt or any(no in txt for no in LEAVE_CONFIRM_NO_HINTS):
+            continue
+        if not (txt in LEAVE_CONFIRM_YES_HINTS or "确认" in txt or "确定" in txt):
+            continue
+        if b[1] < LEAVE_CONFIRM_OCR_Y_MIN:
+            continue
+        if best is None or b[0] > best[0]:
+            best = b
+    if best is None:
+        return None
+    return (int(best[0] + best[2] / 2), int(best[1] + best[3] / 2))
+
+
 def find_map_locate_button(
     image: np.ndarray, templates_dir: Path
 ) -> tuple[Optional[tuple[int, int]], float]:
@@ -1160,6 +1251,12 @@ def classify_screen_state(
         and find_close_x_button(img, templates_dir) is not None
     ):
         return {"screen": "monument_modal", "sub_state": "entry_cards", "floor": None, "texts": texts}
+
+    # 4.5 退塔二次确认框必须排在通关页之前：两者都带「离开纪念碑」字样，旧实现把弹窗
+    # 误判成 monument_room:monument_complete，ScreenGuard 于是把它当成「已在关卡内」交回
+    # 断点续打接管，退塔永远退不出去（v1.1.3 实机 13 层死循环的直接原因）。
+    if texts_hint_leave_confirm(texts):
+        return {"screen": "monument_room", "sub_state": "leave_confirm", "floor": None, "texts": texts}
 
     # 5. 纪念碑关卡内部（含各层房间、过层选箱、结算弹窗、层内小地图）
     if any("纪念碑攻略完成" in t or "离开纪念碑" in t for t in texts):
@@ -1757,30 +1854,91 @@ def is_monster_tag_text(text: str, pickup_ground_chest: bool = False) -> bool:
     return len(meaningful) >= 2
 
 
-def exit_monument_room(ctrl: Controller, hub: RuntimeHub, max_tries: int = 3) -> bool:
-    """点左上「离开」+ 二次确认，直到真正离开纪念碑房间（阵亡兜底，杜绝卡在关卡内无限重进同一座碑）。"""
+def exit_monument_room(
+    ctrl: Controller,
+    hub: RuntimeHub,
+    max_tries: int = 3,
+    ocr_items: Optional[Callable[[np.ndarray], list[tuple[str, list[int], float]]]] = None,
+) -> bool:
+    """点左上「离开」+ 二次确认，直到真正离开纪念碑房间（阵亡兜底，杜绝卡在关卡内无限重进同一座碑）。
+
+    v1.1.3：实机 13 层误进后连点三次「离开」全失败——「离开纪念碑」弹窗其实已经弹出，
+    但 leave_confirm_yes.png 对版式绑得太死没命中，于是循环只是反复点被弹窗遮住的 (53,148)，
+    一次「确认」都没点。模板未命中时改为 OCR 兜底：直接找画面上的「确认 / 确定」按钮点下去。
+    `ocr_items` 是可选的「整图 → OCR 结果」回调，不传时只走模板（旧行为）。
+    """
     for attempt in range(1, max_tries + 1):
         img = ensure_720p(ctrl.post_screencap().wait().get())
         if not has_leave_room_button(img, hub.templates_dir):
             hub.forget_floor_context()
             return True
-        print(f"[LeaveRoom] 仍在纪念碑房间内，点击左上「离开」(53,148) 退塔 (尝试 {attempt}/{max_tries})...")
-        ctrl.post_click(53, 148).wait()
+        print(
+            f"[LeaveRoom] 仍在纪念碑房间内，点击左上「离开」{LEAVE_ROOM_BUTTON_PT} "
+            f"退塔 (尝试 {attempt}/{max_tries})..."
+        )
+        ctrl.post_click(*LEAVE_ROOM_BUTTON_PT).wait()
         if not hub.sleep(0.9):
             return False
-        confirm = has_leave_confirm(ensure_720p(ctrl.post_screencap().wait().get()), hub.templates_dir)
+
+        after = ensure_720p(ctrl.post_screencap().wait().get())
+        confirm = has_leave_confirm(after, hub.templates_dir)
+        click_pt: Optional[tuple[int, int]] = None
         if confirm.get("found"):
             print(
-                f"[LeaveRoom] 弹出「离开纪念碑」二次确认框 (score={confirm['score']:.2f})，"
+                f"[LeaveRoom] 弹出「离开纪念碑」二次确认框 (模板 score={confirm['score']:.2f})，"
                 f"点击「确认」{LEAVE_CONFIRM_CLICK_POINT}..."
             )
-            ctrl.post_click(*LEAVE_CONFIRM_CLICK_POINT).wait()
+            click_pt = LEAVE_CONFIRM_CLICK_POINT
+        elif ocr_items is not None:
+            ocr_pt = find_leave_confirm_click_point(ocr_items(after))
+            if ocr_pt is not None:
+                print(
+                    f"[LeaveRoom] 模板未命中 (score={float(confirm.get('score') or 0.0):.2f})，"
+                    f"改由 OCR 兜底找到退塔确认按钮 {ocr_pt}，点击「确认」..."
+                )
+                click_pt = ocr_pt
+            else:
+                print(
+                    f"[LeaveRoom] 模板与 OCR 均未找到退塔确认按钮 "
+                    f"(score={float(confirm.get('score') or 0.0):.2f})，下一轮复检。"
+                )
+        if click_pt is not None:
+            ctrl.post_click(*click_pt).wait()
             if not hub.sleep(1.2):
                 return False
-    left = not has_leave_room_button(ensure_720p(ctrl.post_screencap().wait().get()), hub.templates_dir)
+
+    final = ensure_720p(ctrl.post_screencap().wait().get())
+    left = not has_leave_room_button(final, hub.templates_dir)
     if left:
         hub.forget_floor_context()
-    return left
+        return True
+    shot = hub.project_root / "logs" / "smoke" / "leave_room_failed.png"
+    shot.parent.mkdir(parents=True, exist_ok=True)
+    save_image_unicode(shot, final)
+    print(f"[LeaveRoom] 连续 {max_tries} 次退塔后仍停留在纪念碑关卡内，现场截图已落盘: {shot}")
+    return False
+
+
+def exit_monument_room_or_abort(
+    ctrl: Controller,
+    hub: RuntimeHub,
+    max_tries: int = 3,
+    ocr_items: Optional[Callable[[np.ndarray], list[tuple[str, list[int], float]]]] = None,
+) -> bool:
+    """退塔；失败则保存现场截图并把停机原因写进 hub.fatal_reason，由主循环安全停机。
+
+    v1.1.3：旧调用方全部忽略 exit_monument_room 的返回值，退塔失败照样落进 Phase 7，
+    冷却一到又开同一座碑、又进同一个房间 → 整夜空转。退塔失败现在等于不可继续。
+    """
+    if exit_monument_room(ctrl, hub, max_tries=max_tries, ocr_items=ocr_items):
+        return True
+    reason = (
+        f"退塔失败：连续 {max_tries} 次点击「离开」+ 二次确认后仍停留在纪念碑关卡内，"
+        "已保存现场截图（logs/smoke/leave_room_failed.png）并安全停机，避免无限空转"
+    )
+    hub.mark_fatal(reason)
+    print(f"[LeaveRoom][熔断停机] {reason}")
+    return False
 
 
 class DefeatScreenReco(CustomRecognition):
@@ -2093,12 +2251,9 @@ class TravelToMonumentAct(CustomAction):
             if row is not None:
                 text, box = row
                 name_y = box[1] + box[3] / 2
-                cd: Optional[int] = None
-                for t, b, _ in items:
-                    if "分" in t and abs((b[1] + b[3] / 2) - name_y) < 70:
-                        cd = parse_drawer_cd_minutes(t)
-                        break
-                return text, box, cd
+                # 冷却时间可能是一整框「1 小时 50 分钟」，也可能被 OCR 拆成「1 小时」+「50 分钟」两框，
+                # 整点冷却（「2 小时」）更是连「分」字都没有，所以按行收集再按 x 拼接后统一解析。
+                return text, box, collect_drawer_cd(items, name_y)
             # 四座碑排在列表最底部（五座塔正上方），需要在列表区域内手指上划滚到底
             ctrl_drag_no_inertia(ctrl, 180, 1050, 180, 350)
             if not self.hub.sleep(0.65):
@@ -2765,6 +2920,52 @@ class TravelToMonumentAct(CustomAction):
         return self.travel_to(context, monument_name)
 
 
+# v1.1.3 进门双选项「下卡」定位：固定回退点 (408, 880) 在面板整体下移 84px 的以斯拉排版里
+# 会压进上卡（大纪念碑·默认模式），直接把人送进 13 层普通模式。改成两种实景证据优先、写死坐标退场。
+LOWER_CARD_TEXT_KEYWORDS: tuple[str, ...] = ("SCRUUG", "FROSTFALLEN", "CHAPTER")
+LOWER_CARD_TEXT_ROI: tuple[int, int, int, int] = (110, 430, 580, 620)
+ENTER_BTN_ROI: tuple[int, int, int, int] = (100, 700, 605, 480)
+LOWER_CARD_ABOVE_ENTER_BTN_PX: int = 130
+LOWER_CARD_CLICK_X: int = 408
+LOWER_CARD_Y_MIN: int = 430
+LOWER_CARD_Y_MAX: int = 1160
+
+
+def find_lower_card_text_point(
+    items: list[tuple[str, list[int], float]]
+) -> Optional[tuple[int, int]]:
+    """OCR 命中下方活动卡文案（SCRUUG / FROSTFALLEN / CHAPTER）时返回该行中心点。
+
+    只认全大写标题行——实机卡名是「MONUMENT OF SCRUUG」「FROSTFALLEN: CHAPTER 7」这种排版，
+    而卡内正文「Scruug has filled this monument…」含小写且只是叙述，点它等于盲点；
+    多行命中时取最下面那行（下卡排在上卡之下），避免又落回上卡。
+    """
+    best: Optional[list[int]] = None
+    best_cy = -1
+    for t, b, _ in items:
+        if not any(k in t.replace(" ", "").upper() for k in LOWER_CARD_TEXT_KEYWORDS):
+            continue
+        if any(ch.islower() for ch in t):
+            continue
+        cy = int(b[1] + b[3] / 2)
+        if not (LOWER_CARD_Y_MIN <= cy <= LOWER_CARD_Y_MAX):
+            continue
+        if cy > best_cy:
+            best, best_cy = b, cy
+    if best is None:
+        return None
+    return (int(best[0] + best[2] / 2), int(best[1] + best[3] / 2))
+
+
+def find_enter_button_point(items: list[tuple[str, list[int], float]]) -> Optional[tuple[int, int]]:
+    """OCR 命中粉色「长按进入」按钮时返回按钮中心（不含战斗确认页的「长按进入战斗」）。"""
+    for t, b, _ in items:
+        txt = t.replace(" ", "")
+        if "长按进入" in txt or ("长按" in txt and "战斗" not in txt):
+            return (int(b[0] + b[2] / 2), int(b[1] + b[3] / 2))
+    return None
+
+
 class SelectEventCardAndOpenAct(CustomAction):
     """阶段 1：在双选项界面按相对锚点定位选中下方活动卡片（不依赖黄框颜色、不写死活动名），
     并在全宽底部区域 (y=830..1160) 动态定位粉色「长按进入」按钮（兼容多行祝福偏移与免费/耗钥匙排版）。
@@ -2784,6 +2985,33 @@ class SelectEventCardAndOpenAct(CustomAction):
             if txt in ("继续", "继续进入") or (len(txt) <= 4 and txt.endswith("继续") and "旅程" not in txt):
                 return (int(b[0] + b[2] / 2), int(b[1] + b[3] / 2))
         return None
+
+    def _enter_via_resume_button(
+        self, context: Context, ctrl: Controller, img: np.ndarray
+    ) -> Optional[bool]:
+        """单卡「大纪念碑」面板走粉色「继续」进入。
+
+        返回 True=已进入关卡、False=点完仍停在该面板、None=画面上没有「继续」按钮。
+        """
+        cont = self.find_resume_button(context, img)
+        if cont is None:
+            return None
+        print(f"[OpenMonument] 单卡「大纪念碑」面板：点击「继续」({cont[0]}, {cont[1]}) 进入...")
+        ctrl.post_click(cont[0], cont[1]).wait()
+        if not self.hub.sleep(2.6):
+            return False
+        after = ensure_720p(ctrl.post_screencap().wait().get())
+        top_items = run_ocr_items(context, after, roi=(15, 25, 520, 180))
+        if parse_room_floor([t for t, _, _ in top_items]) is not None:
+            return True
+        modal_items = run_ocr_items(context, after, roi=(110, 440, 575, 360))
+        still_modal = any(
+            ("大纪念碑" in t or "刷新剩余" in t or "默认模式" in t) for t, _, _ in modal_items
+        )
+        if not still_modal and find_close_x_button(after, self.hub.templates_dir) is None:
+            return True
+        print("[OpenMonument] 点「继续」后仍停在单卡面板，转下一次尝试。")
+        return False
 
     @staticmethod
     def find_pink_enter_button(image: np.ndarray) -> Optional[tuple[int, int]]:
@@ -2809,36 +3037,53 @@ class SelectEventCardAndOpenAct(CustomAction):
                 best_pt = (int(centroids[i][0]) + x0, int(centroids[i][1]) + y0)
         return best_pt
 
-    def _compute_lower_card_center(
-        self, context: Context, img: np.ndarray, attempt: int = 0
-    ) -> tuple[int, int]:
-        """定位下方第 2 张「活动模式」卡片的点击点。
-
-        ITEM-008：007 轮次 3 瓦肯误进 13 层普通模式，根因是「默认模式」锚点 OCR 未命中时退回写死的 820，
-        而该碑双选项面板更矮，820 落到了上面的普通卡上。改为：
-          1) 有「默认模式」锚点 → 取它下方最近的一行文字（活动卡标题）再下移 40px；
-          2) 无锚点 → 用粉色「长按进入」按钮初始 y 反推（活动卡在按钮上方约 130px）；
-          3) 都失败才退到 880（而非 820），并随 attempt 每轮下移 30px。
-        """
-        items = run_ocr_items(context, img, roi=(110, 430, 580, 530))
+    def _card_y_from_default_mode_anchor(self, context: Context, img: np.ndarray) -> Optional[int]:
+        """「默认模式」锚点下方最近一行文字 +40px 作为卡片中心；锚点下方没有文字就返回 None。"""
         default_desc_y: Optional[int] = None
         below_candidates: list[int] = []
-        for t, b, _ in items:
+        for t, b, _ in run_ocr_items(context, img, roi=(110, 430, 580, 530)):
             cy = int(b[1] + b[3] / 2)
-            txt = t.strip()
-            if not txt:
+            if not t.strip():
                 continue
-            if "默认模式" in txt and default_desc_y is None:
+            if "默认模式" in t and default_desc_y is None:
                 default_desc_y = cy
             else:
                 below_candidates.append(cy)
+        if default_desc_y is None:
+            return None
+        below = [cy for cy in below_candidates if cy > default_desc_y + 25]
+        return (min(below) + 40) if below else None
 
-        if default_desc_y is not None:
-            below = [cy for cy in below_candidates if cy > default_desc_y + 25]
-            card_y = (min(below) + 40) if below else (default_desc_y + 200)
+    def _compute_lower_card_center(
+        self, context: Context, img: np.ndarray, attempt: int = 0
+    ) -> Optional[tuple[int, int]]:
+        """定位下方第 2 张「活动模式」卡片的点击点；四种手段全部失手时返回 None。
+
+        v1.1.3：实机对比瓦肯与以斯拉的同款双选项面板，「长按进入」分别落在 y=978 与 y=1062
+        （以斯拉的面板整体低 84px），旧的固定回退点 880 在以斯拉上刚好压进上卡
+        「大纪念碑·以默认模式进入」，把人送进 13 层普通模式。改为只认实景证据：
+          1) OCR 直接命中下卡文案（SCRUUG / FROSTFALLEN / CHAPTER）——最可靠；
+          2) 用当前画面「长按进入」按钮的实时 y 向上反推 130px，面板整体下移也跟得上；
+          3) 「默认模式」锚点下方确有文字时取最近一行再下移 40px；
+          4) 都不成立就放弃本次点击（由 run() 关掉弹窗判失败），绝不再退到写死的 880。
+        """
+        card_y: Optional[int] = None
+
+        by_text = find_lower_card_text_point(
+            run_ocr_items(context, img, roi=LOWER_CARD_TEXT_ROI)
+        )
+        if by_text is not None:
+            card_y = by_text[1]
         else:
-            btn = self.find_pink_enter_button(img)
-            card_y = (btn[1] - 130) if btn else 880
+            btn = find_enter_button_point(run_ocr_items(context, img, roi=ENTER_BTN_ROI))
+            if btn is None:
+                btn = self.find_pink_enter_button(img)
+            if btn is not None:
+                card_y = btn[1] - LOWER_CARD_ABOVE_ENTER_BTN_PX
+            else:
+                card_y = self._card_y_from_default_mode_anchor(context, img)
+        if card_y is None:
+            return None
 
         # 模式层 `entry_card`：event_lower=下方活动卡（v1.0 唯一实机验收过的策略）；
         # default_upper=上方「大纪念碑·以默认模式进入」那张（预留给 13 层普通模式类玩法），
@@ -2847,7 +3092,8 @@ class SelectEventCardAndOpenAct(CustomAction):
             card_y -= 140
 
         card_y = apply_card_select_offset(card_y, attempt, self.hub.card_select_offset_px)
-        return (408, card_y)
+        card_y = max(LOWER_CARD_Y_MIN, min(LOWER_CARD_Y_MAX, card_y))
+        return (LOWER_CARD_CLICK_X, card_y)
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         if self.hub.should_stop():
@@ -2861,7 +3107,21 @@ class SelectEventCardAndOpenAct(CustomAction):
             if self.hub.should_stop():
                 return False
             img0 = ensure_720p(ctrl.post_screencap().wait().get())
-            card_x, card_y = self._compute_lower_card_center(context, img0, attempt)
+            card_pt = self._compute_lower_card_center(context, img0, attempt)
+            if card_pt is None:
+                # 定位不到下卡有两种可能：单卡「大纪念碑」面板（本来就没有两张卡），
+                # 或画面根本不在进门弹窗。前者走「继续」进入，后者绝不盲点固定坐标。
+                entered = self._enter_via_resume_button(context, ctrl, img0)
+                if entered is True:
+                    return True
+                if entered is False:
+                    continue
+                print(
+                    "[OpenMonument] 定位不到下方活动卡（无活动卡文案、无「长按进入」、也无「继续」），"
+                    "不再盲点固定坐标，放弃本次开启。"
+                )
+                break
+            card_x, card_y = card_pt
             print(f"[OpenMonument] 点击选中下方活动卡片 ({card_x}, {card_y}) [attempt={attempt + 1}]...")
             ctrl.post_click(card_x, card_y).wait()
             if not self.hub.sleep(0.65):
@@ -2890,23 +3150,10 @@ class SelectEventCardAndOpenAct(CustomAction):
                 # 变体 B：单卡「大纪念碑 <碑名> … 刷新剩余时间」面板用粉色「继续」进入。
                 # 该变体在碑的刷新窗口没走完时出现（实测 18:02 狄蜜特：无长按进入按钮，
                 # 只有「继续」，旧逻辑会对着空白处连按两次长按然后判失败）。
-                cont = self.find_resume_button(context, img)
-                if cont is not None:
-                    print(f"[OpenMonument] 单卡「大纪念碑」面板：点击「继续」({cont[0]}, {cont[1]}) 进入...")
-                    ctrl.post_click(cont[0], cont[1]).wait()
-                    if not self.hub.sleep(2.6):
-                        return False
-                    after = ensure_720p(ctrl.post_screencap().wait().get())
-                    top_items = run_ocr_items(context, after, roi=(15, 25, 520, 180))
-                    if parse_room_floor([t for t, _, _ in top_items]) is not None:
-                        return True
-                    modal_items = run_ocr_items(context, after, roi=(110, 440, 575, 360))
-                    still_modal = any(
-                        ("大纪念碑" in t or "刷新剩余" in t or "默认模式" in t) for t, _, _ in modal_items
-                    )
-                    if not still_modal and find_close_x_button(after, self.hub.templates_dir) is None:
-                        return True
-                    print("[OpenMonument] 点「继续」后仍停在单卡面板，转下一次尝试。")
+                entered = self._enter_via_resume_button(context, ctrl, img)
+                if entered is True:
+                    return True
+                if entered is False:
                     continue
                 btn_x, btn_y = 558, min(1065, card_y + 210)
 
@@ -2965,7 +3212,11 @@ class RecordTimerAndLeaveAct(CustomAction):
                 self.hub.project_root / "logs" / "smoke" / "wrong_mode_entered.png",
                 ensure_720p(ctrl.post_screencap().wait().get()),
             )
-            exit_monument_room(ctrl, self.hub)
+            exit_monument_room_or_abort(
+                ctrl,
+                self.hub,
+                ocr_items=lambda im: run_ocr_items(context, im, roi=(0, 0, 720, 1280)),
+            )
             if m_name:
                 self.hub.state.mark_monument_failed(m_name)
             self.hub.forget_floor_context()
@@ -3276,6 +3527,8 @@ class ExploreNormalFloorAct(CustomAction):
             force_rebuild=nav.take_force_rebuild(),
             room_has_monster_tag=room_has_monster_tag,
         )
+        if nav.take_pingpong_verify():
+            print("[Minimap] 已按乒乓封边请求完成小地图核对，按权威站位重新规划（不再沿封死的反方向兜底）")
 
         # 用对齐后的当前石台 BFS 计划渲染可视化调试图
         vis_img = render_minimap_navigation_debug(mm_img, nav_info)
@@ -3333,6 +3586,10 @@ class ExploreNormalFloorAct(CustomAction):
     def _need_relocalize(self) -> bool:
         """仅在开局/打怪后多步未遇怪/连续撞墙卡住时重新开小地图，绝不每步都开关。"""
         if self.hub.relocalize_pending:
+            return True
+        # 乒乓封边会把可能唯一的通路一起锁掉：先开一次小地图核对权威站位，
+        # 别让格级兜底沿着刚封死的反方向继续往回跳（实机封边后又连跳 5 次）。
+        if self.hub.navigator.pingpong_verify_pending:
             return True
         if self.hub.navigator.blocked_streak >= self.hub.max_blocked_streak:
             return True
@@ -3476,7 +3733,12 @@ class ExploreNormalFloorAct(CustomAction):
             return stagnant
 
         # 2. 小地图石台连通图重定位：开局 / 打完怪 / 连续走满 3~4 步 / 撞墙回弹时读取权威 player_platform_id
-        if self._need_relocalize() and (not nav.minimap_verified_clear or self.hub.relocalize_pending or self.hub.steps_since_battle >= self.hub.max_no_progress_steps):
+        if self._need_relocalize() and (
+            not nav.minimap_verified_clear
+            or self.hub.relocalize_pending
+            or nav.pingpong_verify_pending
+            or self.hub.steps_since_battle >= self.hub.max_no_progress_steps
+        ):
             img = self._relocalize_minimap(ctrl, context)
 
         # 3. 尚未确认全清时：扫描当前石台视野内的黑底白框标签（活动怪 vs 开启之门 vs 宝箱）

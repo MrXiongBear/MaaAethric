@@ -115,6 +115,12 @@ class FloorNavigator:
     # 上一次可信解析的怪数与本轮已击杀数：怪数掉得比击杀快说明这一帧解析脏，不得据此清层
     prev_monster_total: int = 0
     kills_since_sync: int = 0
+    # 逐帧递减跟踪：连续多帧「非零且一致下降」时让 prev_monster_total 跟进收敛，
+    # 不再冻在首帧最大值（实机 6→4→3→2→1→0 的末帧就是被冻住的旧基准拒掉的）
+    last_reported_total: int = 0
+    decrease_streak: int = 0
+    # 乒乓封边后请求立即开一次小地图核对（由主循环消费）
+    pingpong_verify_pending: bool = False
     # 连续零怪帧计数（不论可信与否）与乒乓检测
     zero_frames: int = 0
     hop_history: deque[tuple[int, int, float]] = field(default_factory=lambda: deque(maxlen=12))
@@ -190,6 +196,9 @@ class FloorNavigator:
         self.created_fresh_this_sync = False
         self.prev_monster_total = 0
         self.kills_since_sync = 0
+        self.last_reported_total = 0
+        self.decrease_streak = 0
+        self.pingpong_verify_pending = False
         self.zero_frames = 0
         self.pingpong_blocks = 0
         self.hop_history.clear()
@@ -321,10 +330,30 @@ class FloorNavigator:
         # 可信帧要求：怪点平台号都在本帧图里、总数与 monster_count 自洽、且怪数下降不超过本轮击杀数。
         total_monsters = sum(len(v) for v in mapped_monsters.values())
         declared = int(graph_info.get("monster_count", total_monsters))
+
+        # ---- 逐帧递减跟踪（让参考基准收敛，别冻在首帧最大值）----
+        decreasing = 0 < total_monsters < self.last_reported_total
+        self.decrease_streak = self.decrease_streak + 1 if decreasing else 0
+        self.last_reported_total = total_monsters
+
         trusted = (
             total_monsters == declared
             and total_monsters >= self.prev_monster_total - self.kills_since_sync
         )
+        # 连续 2 帧「非零且一致递减」（实机 6→4→3→2→1→0）：解析读数与小地图对得上，
+        # 属于可信收敛，参考基准必须跟进；否则基准永远停在首帧 6，末帧 0 会被当脏帧拒掉。
+        if (
+            not trusted
+            and self.decrease_streak >= 2
+            and 0 < total_monsters < self.prev_monster_total
+            and total_monsters == declared
+        ):
+            print(
+                f"[Navigator] 小地图连续 {self.decrease_streak} 帧一致递减"
+                f"（{self.prev_monster_total}→{total_monsters}），参考怪数跟进收敛"
+            )
+            trusted = True
+
         parse_zero = (not graph_info.get("has_remaining", True)) and declared == 0
         self.zero_frames = self.zero_frames + 1 if parse_zero else 0
         # 仲裁：连续 2 帧零绿边 + 当前画面扫不到任何怪标签 → 以解析为准清空队列放行
@@ -361,8 +390,16 @@ class FloorNavigator:
                 self.minimap_verified_clear = False
 
         if trusted:
+            # 只有采信了本帧（prev_monster_total 已刷新）才能把击杀账清零：
+            # 拒帧时清零会让「本轮已击杀」永远只剩 1，基准却冻在首帧最大值，
+            # 最后真正的 0 绿边帧被自己的账本拒掉 → P2↔P3 横跳 26 秒才触发仲裁。
             self.prev_monster_total = total_monsters
-        self.kills_since_sync = 0
+            self.kills_since_sync = 0
+        else:
+            print(
+                f"[Navigator] 本帧不采信，击杀账保留（本轮已击杀 {self.kills_since_sync}，"
+                f"基准怪数仍为 {self.prev_monster_total}）"
+            )
 
         if self.zero_parse_streak >= 2 and not self.monster_platforms:
             self.minimap_verified_clear = True
@@ -562,16 +599,28 @@ class FloorNavigator:
             return
         self.pingpong_blocks += 1
         for pid, d in ((from_pid, direction), (to_pid, OPPOSITE_DIR.get(direction, direction))):
+            # 台号级与格子级必须同步封锁：格子级负责跨帧保留（台号每帧重建会变），
+            # 台号级负责让 BFS 与格级兜底同时看到「这条边刚被证明是乒乓」。
+            self.blocked_platform_edges.add((pid, d))
             pf = self.platforms.get(pid)
             if pf is None:
                 continue
             cx, cy = pf["center"]
             self.blocked_edge_cells[(int(cx) // 40, int(cy) // 40, d)] = now
+        # 封边会让可能存在的唯一通路消失：先开一次小地图核对，别靠兜底继续往回跳
+        self.pingpong_verify_pending = True
         print(
             f"[Navigator] 检测到石台乒乓 P{from_pid}<->P{to_pid}（30s 内来回 {len(recent)} 次），"
-            f"封锁 {direction} 与 {OPPOSITE_DIR.get(direction, direction)} 两条边（{BLOCK_TTL:.0f}s 后重试）"
+            f"封锁 {direction} 与 {OPPOSITE_DIR.get(direction, direction)} 两条边（台号级+格子级，"
+            f"{BLOCK_TTL:.0f}s 后重试），并请求立即开一次小地图核对"
         )
         self.replan_platform_bfs()
+
+    def take_pingpong_verify(self) -> bool:
+        """取走「乒乓封边后立即开一次小地图核对」请求。"""
+        flag = self.pingpong_verify_pending
+        self.pingpong_verify_pending = False
+        return flag
 
     def next_platform_move(
         self,
@@ -658,7 +707,9 @@ class FloorNavigator:
             candidate_dirs = _rank_directions_by_vector(float(tx - cx), float(ty - cy))
 
         for d in candidate_dirs:
-            if passable.get(d, False) and (cur_pid, d) not in self.blocked_platform_edges:
+            # 必须走 _edge_is_blocked（台号级 ∪ 格子级）：只查 blocked_platform_edges 会让
+            # 乒乓封掉的格子级反方向照样被兜底选中，封完边还连跳 5 次（实机 v1.1.1 日志）。
+            if passable.get(d, False) and not self._edge_is_blocked(cur_pid, d):
                 return d
 
         return None

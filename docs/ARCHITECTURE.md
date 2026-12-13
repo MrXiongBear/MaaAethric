@@ -1,8 +1,8 @@
-# MaaAethric 架构说明（v1.1.1 · 模式 `event_monument_12f`）
+# MaaAethric 架构说明（v1.1.3 · 模式 `event_monument_12f`）
 
 这份文档写给**要改代码、加模式、或打包发布的人**：讲清每个文件管什么、功能落在哪个函数、关键阈值为什么是那个数。
-当前版本 **v1.1.1**（2026-12-12，git tag `v1.1.1`），默认模式 `event_monument_12f` = 12 层活动纪念碑（全活动怪）。
-v1.1 加了一层**桌面客户端薄壳**（`gui/` + `MaaAethric.vbs`）；v1.1.1 修实机日志抓到的 1 个 Phase 2 `NameError`、2 个核心逻辑 Bug（清层标记不复位、楼层护栏被单帧误读锁死）与 2 个 GUI 体验问题，主循环结构未变，见「十、013 桌面客户端」与 [CHANGELOG.md](../CHANGELOG.md)。
+当前版本 **v1.1.3**（2026-12-13），默认模式 `event_monument_12f` = 12 层活动纪念碑（全活动怪）。
+v1.1 加了一层**桌面客户端薄壳**（`gui/` + `MaaAethric.vbs`）；v1.1.1 修实机日志抓到的 1 个 Phase 2 `NameError`、2 个核心逻辑 Bug（清层标记不复位、楼层护栏被单帧误读锁死）与 2 个 GUI 体验问题；v1.1.2 修 `FloorNavigator` 的击杀账本（拒帧不再清零 `kills_since_sync`、连续递减帧基准跟进收敛）与乒乓封边后的格级兜底反弹；v1.1.3 修进门下卡定位（不再硬点固定 880）、退塔确认框 OCR 兜底、退塔失败熔断停机与抽屉小时级冷却解析，见「十、013 桌面客户端」与 [CHANGELOG.md](../CHANGELOG.md)。
 011 已把「玩法模式」从底座里解耦出去：`custom/modes.py` + `config/modes/*.json` + `main.py --mode/--list-modes`，并补齐 `resource/samples/`（单测样本随包）、`config/user.example.json`（用户覆盖层）、`scripts/build_release.py`（绿色便携打包）、`docs/`（本文件）。
 技术上分两层：**MaaFramework 6.0.0 的 Pipeline JSON 负责「认哪个节点、按什么顺序」**，**Python Custom Recognition/Action 负责「看什么、怎么点」**；所有路径经 `BASE_DIR`（= `main.py` 所在目录）相对定位，整目录搬走也能跑。
 
