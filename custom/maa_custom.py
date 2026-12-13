@@ -4438,12 +4438,24 @@ class LeaveCompletedMonumentAct(CustomAction):
         if self.hub.should_stop():
             return False
         ctrl = context.tasker.controller
+        img = ensure_720p(ctrl.post_screencap().wait().get())
+
+        # 通关页的「离开纪念碑」按钮固定在 y≈735，OCR 命中就按实际位置点；命中不到用标定值。
         bx, by = 362, 735
-        if argv.box and argv.box.w > 0:
-            cand_x = int(argv.box.x + argv.box.w / 2)
-            cand_y = int(argv.box.y + argv.box.h / 2)
-            if 660 <= cand_y <= 810:
-                bx, by = cand_x, cand_y
+        for t, b, _ in run_ocr_items(context, img, roi=(120, 600, 500, 320)):
+            if "离开纪念碑" in t:
+                bx, by = int(b[0] + b[2] / 2), int(b[1] + b[3] / 2)
+                break
+
+        # 通关证据：通关页顶部仍显示「房间 12 OF 12」，用它和 hub 里的楼层上下文互相印证。
+        parsed = parse_room_floor(
+            [t for t, _, _ in run_ocr_items(context, img, roi=(15, 25, 520, 180))]
+        )
+        floor_num = self.hub.last_floor_num
+        total_floors = self.hub.total_floors
+        if parsed is not None:
+            floor_num = max(int(floor_num or 0), int(parsed[0]))
+            total_floors = int(parsed[1] or total_floors or 0)
         if self.hub.last_floor_num > 0:
             elapsed = max(0.0, time.time() - self.hub.floor_enter_ts)
             print(
@@ -4451,14 +4463,13 @@ class LeaveCompletedMonumentAct(CustomAction):
                 f"本层实际移动步数={self.hub.navigator.steps_taken} 步 | 用时={elapsed:.1f}s"
             )
         if self.hub.is_live:
-            done_shot = ensure_720p(ctrl.post_screencap().wait().get())
             save_image_unicode(
                 self.hub.project_root / "logs" / "smoke" / "live_monument_complete_12f.png",
-                done_shot,
+                img,
             )
         print(f"[Complete] 纪念碑攻略完成！点击「离开纪念碑」({bx}, {by}) 返回大地图。")
         ctrl.post_click(bx, by).wait()
-        self.hub.state.mark_monument_completed()
+        self.hub.state.mark_monument_completed(floor_num=floor_num, total_floors=total_floors)
         self.hub.forget_floor_context()
         self.hub.reset_battle_state()
         time.sleep(1.6)

@@ -167,7 +167,8 @@ function ensureCards(items) {
       <div class="mon-head"><span class="mon-name"></span><span class="pill"></span></div>
       <div class="mon-time"></div>
       <div class="bar"><i></i></div>
-      <div class="mon-foot"><span class="mon-opened"></span><span class="mon-path"></span></div>`;
+      <div class="mon-foot"><span class="mon-opened"></span><span class="mon-path"></span></div>
+      <div class="mon-clears"></div>`;
     card.querySelector('.mon-name').textContent = it.short;
     grid.appendChild(card);
     state.cardNodes.set(it.name, card);
@@ -223,6 +224,8 @@ function paintCards() {
       ? `${it.opened_iso.slice(11, 16)} 开启`
       : '本轮未开启';
     card.querySelector('.mon-path').textContent = it.path || '';
+    card.querySelector('.mon-clears').textContent =
+      `本次 ${it.session_clears ?? 0} 次 · 累计 ${it.total_clears ?? 0} 次`;
   });
 }
 
@@ -230,7 +233,7 @@ function paintCards() {
 
 function renderRound(round) {
   if (!round) return;
-  $('#round-id').textContent = `第 ${round.round_id || 0} 轮`;
+  $('#round-id').textContent = `第 ${round.session_round || round.round_id || 0} 轮`;
   $('#round-phase').textContent = PHASE_LABEL[round.phase] || round.phase || '—';
   const total = round.total || 4;
   const done = (round.completed || 0) + (round.failed || 0);

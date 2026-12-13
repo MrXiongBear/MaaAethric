@@ -96,6 +96,7 @@ class StateManager:
     def _default_round_state(self) -> dict[str, Any]:
         return {
             "round_id": 1,
+            "session_round": 1,
             "phase": "opening",
             "opened_monuments": [],
             "completed_monuments": [],
@@ -103,8 +104,29 @@ class StateManager:
             "used_paths": [],
             "monument_path_map": {},
             "current_monument": None,
+            "session_clear_counts": {},
+            "total_clear_counts": {},
             "updated_at": "",
         }
+
+    def begin_session(self) -> None:
+        """新一次挂机会话开场：本次轮次从第 1 轮重新计数、本次通关次数清零。
+
+        冷却计时器（monument_timers.json）绝不动：重启后仍要按服务器真实冷却安排跑图。
+        `total_clear_counts` 是跨会话的长期统计，同样保留。
+        """
+        prev = self.round_state
+        totals = dict(prev.get("total_clear_counts") or {})
+        new_state = self._default_round_state()
+        new_state["round_id"] = int(prev.get("round_id", 0) or 0) + 1
+        new_state["session_round"] = 1
+        new_state["total_clear_counts"] = totals
+        self.round_state = new_state
+        self.save_round_state()
+        print(
+            f"[State] 新挂机会话开始：本次从第 1 轮计数（历史累计通关 {sum(totals.values())} 次），"
+            f"冷却计时器保持不变。"
+        )
 
     def _load_timers(self) -> dict[str, Any]:
         data = load_json_utf8(self.timers_path, self._default_timers())
@@ -205,19 +227,14 @@ class StateManager:
     # -------------------- 轮次进度与四路不重复分配 --------------------
 
     def start_new_round(self) -> None:
-        """开启新一轮 4 碑循环，重置本轮 used_paths 与进度列表。"""
-        next_id = int(self.round_state.get("round_id", 0)) + 1
-        self.round_state = {
-            "round_id": next_id,
-            "phase": "opening",
-            "opened_monuments": [],
-            "completed_monuments": [],
-            "failed_monuments": [],
-            "used_paths": [],
-            "monument_path_map": {},
-            "current_monument": None,
-            "updated_at": "",
-        }
+        """开启新一轮 4 碑循环：重置本轮进度，但保留「本次会话」与「历史累计」的通关次数。"""
+        prev = self.round_state
+        new_state = self._default_round_state()
+        new_state["round_id"] = int(prev.get("round_id", 0) or 0) + 1
+        new_state["session_round"] = int(prev.get("session_round", 1) or 1) + 1
+        new_state["session_clear_counts"] = dict(prev.get("session_clear_counts") or {})
+        new_state["total_clear_counts"] = dict(prev.get("total_clear_counts") or {})
+        self.round_state = new_state
         self.save_round_state()
 
     def set_phase(self, phase: str) -> None:
@@ -252,15 +269,36 @@ class StateManager:
             self.round_state.setdefault("monument_path_map", {})[m_name] = path_name
         self.save_round_state()
 
-    def mark_monument_completed(self, monument_name: Optional[str] = None) -> None:
-        """纪念碑第 12 层通关并离开纪念碑后标记完成。"""
+    def mark_monument_completed(
+        self, monument_name: Optional[str] = None, floor_num: int = 0, total_floors: int = 0
+    ) -> bool:
+        """纪念碑真的打完最后一层并离开后标记完成，同时累加本次/累计通关次数。
+
+        严格护栏：只要已知总层数、且当前层没到最后一层，一律拒绝写入——中途停机、
+        误进 13 层普通模式、结算弹窗被误识别，都不许把碑标成「已通关」。
+        """
         name = monument_name or self.round_state.get("current_monument")
-        if name:
-            comp: list[str] = self.round_state.setdefault("completed_monuments", [])
-            if name not in comp:
-                comp.append(name)
+        if not name:
+            return False
+        if total_floors > 0 and floor_num > 0 and floor_num < total_floors:
+            print(
+                f"[State] 拒绝把 {name} 标记为已通关：当前只到 {floor_num}/{total_floors} 层，"
+                "未打完最后一层。"
+            )
+            return False
+        comp: list[str] = self.round_state.setdefault("completed_monuments", [])
+        if name not in comp:
+            comp.append(name)
+        session = self.round_state.setdefault("session_clear_counts", {})
+        session[name] = int(session.get(name, 0)) + 1
+        totals = self.round_state.setdefault("total_clear_counts", {})
+        totals[name] = int(totals.get(name, 0)) + 1
         self.round_state["current_monument"] = None
         self.save_round_state()
+        print(
+            f"[State] {name} 已通关：本次 {session[name]} 次，累计 {totals[name]} 次。"
+        )
+        return True
 
     def mark_monument_failed(self, monument_name: Optional[str] = None) -> None:
         """战斗翻车阵亡时标记本轮跳过该纪念碑，避免死循环重试。"""

@@ -2595,6 +2595,9 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
     if reset_state:
         print("[State] 收到 --reset-state 参数，已重置本轮 round_state.json 为全新 Phase 1！")
         hub.state.start_new_round()
+    # 每次新起 bot 进程 = 新一次挂机会话：轮次从「第 1 轮」重新计数、本次通关次数清零。
+    # 冷却计时器（monument_timers.json）与历史累计通关次数保持不变，重启不丢真实冷却。
+    hub.state.begin_session()
 
     print("==============================================================")
     print(" 《Hero of Aethric》活动纪念碑全自动脚本已启动 (MaaFramework)")
@@ -3089,6 +3092,65 @@ def run_test_013(config: dict[str, Any]) -> bool:
     )
     assert ok_normal, "普通砥砺前行画面必须仍能选中宝箱"
     print("  [12] 正向回归: 普通砥砺前行画面仍正常选箱 [PASS]")
+
+    # [13] 状态护栏：只有真的打完最后一层才写入「已通关」；轮次按会话重算，冷却计时器不动
+    import tempfile  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory() as td:
+        sm = StateManager(project_root=td, cooldown_seconds=3600)
+        sm.begin_session()
+        assert sm.round_state["session_round"] == 1, sm.round_state
+        sm.set_current_monument("瓦肯纪念碑")
+        assert sm.mark_monument_completed(floor_num=2, total_floors=12) is False, "2/12 层绝不许标已通关"
+        assert "瓦肯纪念碑" not in sm.round_state["completed_monuments"], sm.round_state
+        assert sm.mark_monument_completed(floor_num=12, total_floors=12) is True
+        assert sm.round_state["session_clear_counts"]["瓦肯纪念碑"] == 1
+        assert sm.round_state["total_clear_counts"]["瓦肯纪念碑"] == 1
+        sm.start_new_round()
+        assert sm.round_state["session_round"] == 2, sm.round_state
+        assert sm.round_state["total_clear_counts"]["瓦肯纪念碑"] == 1, "换轮不清累计"
+        assert sm.round_state["session_clear_counts"]["瓦肯纪念碑"] == 1, "换轮不清本次会话计数"
+        sm.record_monument_opened("瓦肯纪念碑")
+        cd_before = sm.get_remaining_cooldown("瓦肯纪念碑")
+        sm.begin_session()
+        assert sm.round_state["session_round"] == 1, "新会话必须回到第 1 轮"
+        assert sm.round_state["session_clear_counts"] == {}, "新会话本次计数清零"
+        assert sm.round_state["total_clear_counts"]["瓦肯纪念碑"] == 1, "累计通关次数跨会话保留"
+        assert abs(sm.get_remaining_cooldown("瓦肯纪念碑") - cd_before) < 5, "冷却计时器不许被会话重置"
+    print(
+        "  [13] 状态护栏: 2/12 层拒绝标已通关 / 12/12 才 +1 次 / 新会话轮次归 1 且累计与冷却保留 [PASS]"
+    )
+
+    # [14] 只有真正的通关页才触发 HandleMonumentComplete；退塔确认框不许误判成已通关
+    saved_round = json.loads(json.dumps(hub.state.round_state))
+    hub.last_floor_num = 12
+    hub.total_floors = 12
+    hub.state.round_state["completed_monuments"] = []
+    hub.state.round_state["total_clear_counts"] = {}
+    hub.state.round_state["session_clear_counts"] = {}
+    hub.state.set_current_monument("瓦肯纪念碑")
+    done_img = ensure_720p(read_image_unicode(sample_path("live_monument_complete_12f.png")))
+    mock_ctrl.set_image(done_img)
+    mock_ctrl.clear_events()
+    ok_done, _ = run_task_interruptible(
+        tasker, hub, "HandleMonumentComplete", {"HandleMonumentComplete": {"next": []}}
+    )
+    clicks_done = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
+    assert ok_done, f"真正的通关页必须命中: {clicks_done}"
+    assert any(300 <= x <= 420 and 700 <= y <= 770 for x, y in clicks_done), (
+        f"没点中「离开纪念碑」: {clicks_done}"
+    )
+    assert "瓦肯纪念碑" in hub.state.round_state["completed_monuments"], hub.state.round_state
+    hub.state.set_current_monument("瓦肯纪念碑")
+    mock_ctrl.set_image(confirm_src)
+    mock_ctrl.clear_events()
+    ok_false, _ = run_task_interruptible(
+        tasker, hub, "HandleMonumentComplete", {"HandleMonumentComplete": {"next": []}}
+    )
+    assert not ok_false, "退塔二次确认框绝不能触发「纪念碑攻略完成」"
+    hub.state.round_state = saved_round
+    hub.state.save_round_state()
+    print("  [14] 通关页判定: 真通关页命中并记 1 次 / 退塔确认框不命中，测试后状态已还原 [PASS]")
 
     print("========== [TEST-013] 全部断言通过！ ==========")
     return True

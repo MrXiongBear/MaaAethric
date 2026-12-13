@@ -21,6 +21,27 @@ v1.1.3 实机跑出来的**弹窗动画抢跑**：索尔、狄蜜特各连栽两
 ### 新增单测（`main.py --test-013`）
 - `[8]` 弹窗动画竞态：喂入「空白帧 → 仅标题帧 → 完整双卡面板 → 完整双卡面板」，断言动作不抢跑、等到第 3 帧完整面板后才点下卡（落点 `(408, 825)`）。
 - `[9]` 半截弹窗超时：只有标题的半截面板喂满 2.5s，断言放弃、落盘 `live_modal_locate_failed.png`，且绝不盲点写死的 `880`。
+- `[10]` 结算图上 `ChestPriorityReco` 必须返回 None、0 次误选箱；`[11]` 结算弹窗 OCR 点中底部「继续」；`[12]` 普通砥砺前行画面仍正常选箱。
+
+### 修复（问题 3：2 层停机却被标成「已通关」）
+**根因**：`floor.json` 的 `HandleMonumentComplete` 只按 ROI `[180, 650, 360, 180]`（y 650~830）里出现「离开纪念碑」就命中——那正好是通关页按钮的位置，于是任何带这几个字的画面（退塔二次确认框、结算页残影）都会走进 `mark_monument_completed()`；而旧 `mark_monument_completed()` 对层数没有任何校验，写进去就是「已通关 1」。
+- `HandleMonumentComplete` 的识别改为通关页独有标题「纪念碑攻略完成」（ROI `y 370~500`），退塔确认框不再命中。
+- `mark_monument_completed(floor_num, total_floors)` 加严格护栏：**已知总层数且当前层没到最后一层就拒绝写入**并打印拒绝原因；中途停机/失败/超时退出本来就不调用它，现在即便被误调用也写不进去。
+- `LeaveCompletedMonumentAct` 自己 OCR 定位「离开纪念碑」按钮，并用通关页顶部的「房间 12 OF 12」与 hub 楼层上下文互相印证后再标记。
+- `state/round_state.json` 里那条错误的「瓦肯已通关」不用手工清：下次点「开始挂机」时 `begin_session()` 会重置本轮进度。
+
+### 新增（需求 4：每次挂机从第 1 轮重新计轮）
+- `StateManager.begin_session()`：bot 进程启动即调用，`session_round` 归 1、本次会话通关次数清零，**冷却计时器 `monument_timers.json` 一动不动**（重启不丢真实冷却）。
+- `start_new_round()` 改为保留 `session_clear_counts` / `total_clear_counts`，只把 `session_round` +1。
+- GUI 进度栏「第 N 轮」改用 `session_round`，长跑的 `round_id` 仍保留在状态里供日志追溯。
+
+### 新增（需求 5：每座纪念碑通关次数）
+- `round_state.json` 新增 `session_clear_counts`（本次挂机内每座碑通关次数，每次点「开始挂机」清零）与 `total_clear_counts`（跨会话累计，仅在真正通关时 +1）。
+- GUI 四张碑卡片底部显示「本次 X 次 · 累计 Y 次」，`/api/status` 的 `monuments[]` 同步返回 `session_clears` / `total_clears`，`round` 里新增 `session_round`。
+
+### 新增单测（`main.py --test-013`，续）
+- `[13]` 状态护栏：2/12 层拒绝标已通关、12/12 才 +1 次；`start_new_round()` 换轮不清本次/累计计数且 `session_round` +1；`begin_session()` 轮次归 1、本次计数清零、累计与冷却保留。
+- `[14]` 通关页判定：真正的通关页命中并记 1 次、点中「离开纪念碑」；退塔二次确认框不命中；测试结束还原真实状态。
 
 ### 变更
 - 版本号 1.1.3 → 1.1.4（`gui/server.py`、`scripts/build_release.py` 默认值、`start.cmd`、`MaaAethric.vbs`、`README.md`、`docs/ARCHITECTURE.md`）。

@@ -692,6 +692,8 @@ def collect_monuments() -> dict[str, Any]:
     failed = list(rnd.get("failed_monuments") or [])
     current = rnd.get("current_monument")
     path_map = rnd.get("monument_path_map") or {}
+    session_counts = dict(rnd.get("session_clear_counts") or {})
+    total_counts = dict(rnd.get("total_clear_counts") or {})
     now = time.time()
     out = []
     for name in names:
@@ -717,6 +719,8 @@ def collect_monuments() -> dict[str, Any]:
                 "cooldown_seconds": cooldown,
                 "opened_iso": info.get("opened_iso") or "",
                 "path": path_map.get(name) or "",
+                "session_clears": int(session_counts.get(name, 0) or 0),
+                "total_clears": int(total_counts.get(name, 0) or 0),
             }
         )
     return {
@@ -724,6 +728,7 @@ def collect_monuments() -> dict[str, Any]:
         "cooldown_seconds": cooldown,
         "round": {
             "round_id": rnd.get("round_id", 0),
+            "session_round": int(rnd.get("session_round", 1) or 1),
             "phase": rnd.get("phase", ""),
             "opened": len(rnd.get("opened_monuments") or []),
             "completed": len(completed),
