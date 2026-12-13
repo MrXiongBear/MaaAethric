@@ -3129,9 +3129,11 @@ class SelectEventCardAndOpenAct(CustomAction):
 
             # 在全宽大高度底部区 [100, 820, 605, 345] (覆盖 y=820..1165, 兼容耗钥匙靠右与本阵营免费布局) 查找「长按进入」
             img = ensure_720p(ctrl.post_screencap().wait().get())
-            smoke_dir = self.hub.project_root / "logs" / "smoke"
-            smoke_dir.mkdir(parents=True, exist_ok=True)
-            imwrite_utf8(smoke_dir / "live_modal_card_selected.png", img)
+            # 调试截图只在实机跑时落盘：离线单测喂的是固定样本，写回 logs/smoke 会把样本本身覆盖掉
+            if self.hub.is_live:
+                smoke_dir = self.hub.project_root / "logs" / "smoke"
+                smoke_dir.mkdir(parents=True, exist_ok=True)
+                imwrite_utf8(smoke_dir / "live_modal_card_selected.png", img)
             btn_x: Optional[int] = None
             btn_y: Optional[int] = None
             items = run_ocr_items(context, img, roi=(100, 820, 605, 345))

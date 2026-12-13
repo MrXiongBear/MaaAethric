@@ -20,6 +20,8 @@
 
 ### 变更
 - 版本号 1.1.2 → 1.1.3（`gui/server.py`、`scripts/build_release.py` 默认值、`start.cmd`、`MaaAethric.vbs`、`README.md`、`docs/ARCHITECTURE.md`）。
+- `SelectEventCardAndOpenAct.run` 的调试截图 `logs/smoke/live_modal_card_selected.png` 改为只在实机（`hub.is_live`）落盘：离线单测喂的是固定样本，写回 `logs/smoke/` 会把样本本身覆盖成房间图（实测覆盖过一次）。
+- `resource/samples/` 补入 `wrong_mode_entered.png`（13 层误进现场）与 `live_modal_card_selected.png`（以斯拉进门双选项面板），单测样本 37 → 39 张。这两张原来只在 `logs/smoke/`（不入包），发布包里跑 `--test-all` 会 `FileNotFoundError` 直接红。
 
 ### 模板体检（游戏更新后）
 用更新后的现场图（`logs/smoke/` 今日实机图 + 现从 MuMu `127.0.0.1:16384` 截的大地图 `scene_overworld` / 世界地图 `scene_worldmap`）对 `resource/image/*.png` 逐张跑多尺度（1.0 / 0.5 / 0.75 / 1.25 / 1.5）匹配：
@@ -48,7 +50,8 @@
 结论：**13 张正常、0 张掉分**，其余 5 张是「当前画面里没有这个元素」而非模板漂移，**一律不重裁**（`map_ezra` 同族 0.889 说明这批 map 模板是同一游戏版本截的，另外三张只是没出现在视野里）。
 
 ### 验收
-- `python main.py --test-all`：15 组全绿（含 GUI 薄壳 69 项），退出码 0。
+- 开发树 `python main.py --test-all`：15 组全绿（14 个套件 + GUI 薄壳 69 项），退出码 0。
+- **发布包中文路径验收**：`dist/MaaAethric_v1.1.3_win64.zip` 解压到 `E:\验收中文路径\MaaAethric_v1.1.3\`（1996 个文件），包内 `.\start.cmd --list-modes` 退出码 0、`.\start.cmd --test-all` 同样 15 组全绿 / GUI 69 项 0 失败 / 无 Traceback，退出码 0。
 - 实机以斯拉面板：下卡定位改按 OCR 卡名 + 「长按进入」实时 `y` 反推，不再进 13 层；退塔确认框模板漏检时由 OCR 点「确认」成功退回大地图（离线用实机图复现该画面并断言）。
 
 ## v1.1.2 — 2026-12-13
