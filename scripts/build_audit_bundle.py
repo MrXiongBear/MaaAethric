@@ -49,6 +49,7 @@ INCLUDE_GLOBS = (
     "config/user.example.json",
     "docs/*.md",
     "custom/*.py",
+    "tests/*.py",
     "scripts/*.py",
     "resource/pipeline/*.json",
 )
@@ -73,7 +74,8 @@ BINARY_SUFFIXES = {
 # 清单表里的「简要职责」：没列到的文件用后缀兜底
 RESPONSIBILITY = {
     "start.cmd": "Windows 启动器：定位解释器（包内 runtime → .venv → python）并转发参数",
-    "main.py": "唯一入口：CLI、MaaFramework 引擎装配、7 阶段无人值守主循环、12 组离线单测、受控验收",
+    "main.py": "命令行、主循环与受控验收",
+    "tests/runner.py": "离线回放与回归测试入口",
     "config.json": "公共底座参数（ADB/战斗/探索/交互/纪念碑兜底值 + mode_id）",
     "README.md": "面向使用者：启动方式、便携包、配置项、常见问题",
     "CHANGELOG.md": "版本变更记录（v1.0 新增/修复/限制）",
@@ -81,7 +83,7 @@ RESPONSIBILITY = {
     "config/user.example.json": "用户覆盖层示例（复制成 config/user.json 生效）",
     "docs/ARCHITECTURE.md": "架构与速查：目录职责、功能清单、新增模式改动点、阈值由来",
     "custom/modes.py": "模式注册表：列/载/校验/三层深合并，解耦玩法与底座",
-    "custom/maa_custom.py": "底座核心：RuntimeHub + 全部 CustomRecognition/CustomAction 实现与注册",
+    "custom/maa_custom.py": "识别器与动作注册表、兼容入口",
     "custom/vision_utils.py": "纯视觉算法：720p 归一、方向键、绿边怪、石台图、位移校验、宝箱、玩家模板",
     "custom/floor_navigator.py": "单层石台连通图：权威定位、BFS、受阻边封锁、乒乓检测、残怪队列",
     "custom/state_manager.py": "落盘持久化：纪念碑计时器与轮次状态（UTF-8 无 BOM）",

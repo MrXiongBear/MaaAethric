@@ -52,7 +52,8 @@ start.cmd --list-modes    :: 看有哪些玩法模式
 ```text
 MaaAethric\
 ├── config.json                     # 集中配置文件（ADB端口/冷却/召唤物阈值/宝箱优先级等，UTF-8无BOM）
-├── main.py                         # 主入口（7阶段无人值守主循环 + 单模块测试套件）
+├── main.py                         # 命令行入口、主循环和受控运行
+├── tests/                          # 回放、自检调度与回归断言
 ├── start.cmd                       # Windows 一键启动脚本（纯 ASCII + CRLF + 无 BOM）
 ├── MaaAethric.vbs                  # 桌面客户端启动器（pythonw 静默起 gui/server.py，双击无黑框）
 ├── gui/                            # 桌面客户端薄壳（纯标准库，不 import cv2/maa）
@@ -66,6 +67,13 @@ MaaAethric\
 │   ├── vision_utils.py             # 召唤物红条计数/十字键亮暗/小地图绿边怪/宝箱4级优先级算法
 │   ├── floor_navigator.py          # 普通层(2~11层)房间连通拓扑记忆图与 BFS/DFS 遍历器
 │   ├── maa_custom.py               # MaaFramework CustomRecognition / CustomAction 注册中心
+│   ├── engine.py                   # 引擎、设备、启动检查和中断
+│   ├── runtime.py                  # 运行上下文与输入工具
+│   ├── screen_state.py             # 画面识别、楼层校验和退塔
+│   ├── overworld.py                # 世界地图、抽屉、日常活动与冷却
+│   ├── monument_entry.py           # 进门选卡、长按与计时
+│   ├── combat.py                   # 战斗与胜负结算
+│   ├── floor_explore.py            # 石台探索、宝箱、头目和通关
 │   └── mock_controller.py          # 离线实机截图单元测试控制器
 ├── resource/                       # MaaFramework 标准资源包
 │   ├── pipeline/

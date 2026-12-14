@@ -1,0 +1,631 @@
+"""战斗识别、操作与胜负结算。"""
+from __future__ import annotations
+
+import cv2
+import numpy as np
+import time
+from maa.context import Context
+from maa.controller import Controller
+from maa.custom_action import CustomAction
+from maa.custom_recognition import CustomRecognition
+from typing import Optional
+from custom.rules import PRESS_TO_FIGHT_MAX_NOT_READY
+from custom.runtime import RuntimeHub, ctrl_long_press, parse_json_param, run_ocr_items, wait_until
+from custom.screen_state import (
+    exit_monument_room,
+    find_press_to_fight_button,
+    is_active_combat_command_panel,
+    is_clean_overworld_image,
+)
+from custom.vision_utils import (
+    count_left_summon_bars,
+    ensure_720p,
+    imread_utf8,
+    parse_room_floor,
+    render_summon_debug_image,
+    save_image_unicode,
+)
+
+
+def wait_for_combat_panel(
+    context: Context,
+    ctrl: Controller,
+    hub: RuntimeHub,
+    max_wait: float = 2.2,
+    interval: float = 0.15,
+) -> tuple[bool, np.ndarray]:
+    """短轮询等待玩家回合「攻击/法术/逃跑/堡垒」指令面板出现，替代固定长睡。"""
+    img = ensure_720p(ctrl.post_screencap().wait().get())
+    btns = run_ocr_items(context, img, roi=(20, 885, 680, 390))
+    if is_active_combat_command_panel(img, btns, hub.templates_dir):
+        return True, img
+    if not hub.is_live:
+        return False, img
+    t0 = time.time()
+    while time.time() - t0 < max_wait:
+        if not hub.sleep(interval):
+            break
+        img = ensure_720p(ctrl.post_screencap().wait().get())
+        btns = run_ocr_items(context, img, roi=(20, 885, 680, 390))
+        if is_active_combat_command_panel(img, btns, hub.templates_dir):
+            return True, img
+    return False, img
+
+
+class SummonCountReco(CustomRecognition):
+    """战斗画面左半区召唤物独立红血条计数识别器。"""
+
+    def __init__(self, hub: RuntimeHub) -> None:
+        super().__init__()
+        self.hub = hub
+
+    def _wait_stable_bars(
+        self,
+        context: Context,
+        ctrl: Controller,
+        cur_img: np.ndarray,
+        cur_btns: list[tuple[str, list[int], float]],
+        max_wait: float = 0.9,
+        interval: float = 0.15,
+    ) -> tuple[Optional[np.ndarray], list[tuple[str, list[int], float]]]:
+        """短轮询直到连续两次召唤物计数一致，返回稳定帧；期间若竞技面板消失则返回 (None, cur_btns)。"""
+        t0 = time.time()
+        prev_cnt = int(count_left_summon_bars(cur_img)["summon_count"])
+        while time.time() - t0 < max_wait:
+            if not self.hub.sleep(interval):
+                break
+            fresh = ensure_720p(ctrl.post_screencap().wait().get())
+            fresh_btns = run_ocr_items(context, fresh, roi=(20, 885, 680, 390))
+            if not is_active_combat_command_panel(fresh, fresh_btns, self.hub.templates_dir):
+                return None, cur_btns
+            cnt = int(count_left_summon_bars(fresh)["summon_count"])
+            if cnt == prev_cnt:
+                return fresh, fresh_btns
+            prev_cnt = cnt
+            cur_img, cur_btns = fresh, fresh_btns
+        return cur_img, cur_btns
+
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg):
+        param = parse_json_param(argv.custom_recognition_param)
+        mode = param.get("mode", "inspect")
+
+        # ITEM-2 默认关闭召唤物检测：不数红血条、不逃跑重随，指令面板一出现就直接循环打「堡垒 III」
+        if mode != "inspect" and not self.hub.enable_summon_check:
+            quick_btns = run_ocr_items(context, argv.image, roi=(20, 885, 680, 390))
+            if not is_active_combat_command_panel(argv.image, quick_btns, self.hub.templates_dir):
+                return None
+            if mode == "need_reroll":
+                return None
+            skill_box = self.hub.skill_cached_box or self.hub.skill_fallback_roi
+            for t, b, _ in quick_btns:
+                if self.hub.skill_keyword in t:
+                    skill_box = (b[0], b[1], b[2], b[3])
+                    break
+            self.hub.in_battle_verified = True
+            self.hub.battle_turn1_checked = True
+            self.hub.skill_cached_box = tuple(int(v) for v in skill_box)
+            return CustomRecognition.AnalyzeResult(
+                box=self.hub.skill_cached_box,
+                detail={"decision": "cast_fortress_no_summon_check", "summon_check": False},
+            )
+
+        # SPEED-1 快路径：本场已确认 >=3 且缓存了「堡垒」坐标后，后续回合不再重数红血条、不再全屏 OCR。
+        # 仍保留一次底部指令条轻量校验，避免胜利结算/回到房间时对缓存坐标盲点造成空转。
+        if mode == "ready_fight" and self.hub.in_battle_verified and self.hub.skill_cached_box is not None:
+            quick_btns = run_ocr_items(context, argv.image, roi=(20, 885, 680, 390))
+            if not is_active_combat_command_panel(argv.image, quick_btns, self.hub.templates_dir):
+                return None
+            return CustomRecognition.AnalyzeResult(
+                box=self.hub.skill_cached_box,
+                detail={
+                    "decision": "cast_fortress_cached",
+                    "summon_count": self.hub.verified_summon_count,
+                    "cached": True,
+                },
+            )
+
+        # 1. 严格校验玩家回合 6 格战斗指令面板已稳定弹出（彻底杜绝房间「物品」图标误触发与开场动画抢跑）
+        ocr_btns = run_ocr_items(context, argv.image, roi=(20, 885, 680, 390))
+        in_combat_menu = is_active_combat_command_panel(argv.image, ocr_btns, self.hub.templates_dir)
+        if mode != "inspect" and not in_combat_menu:
+            return None
+
+        target_img = ensure_720p(argv.image)
+        ctrl = context.tasker.controller
+        is_live_adb = self.hub.is_live
+
+        # 2. 实机新进战斗首回合：短轮询等红血条渲染稳定（连续两帧计数一致立刻采用），替代固定 0.6s 死等
+        first_check_this_battle = (
+            mode in ("need_reroll", "ready_fight")
+            and not self.hub.in_battle_verified
+            and not self.hub.battle_turn1_checked
+        )
+        if first_check_this_battle and is_live_adb:
+            target_img, ocr_btns = self._wait_stable_bars(context, ctrl, target_img, ocr_btns)
+            if target_img is None:
+                return None
+
+        stats = count_left_summon_bars(target_img)
+        s_cnt = int(stats["summon_count"])
+
+        if first_check_this_battle and is_live_adb:
+            # 仅在确定要做出开打或逃跑决策前落盘首回合召唤物检测调试图
+            vis = render_summon_debug_image(target_img, stats)
+            dbg_path = self.hub.project_root / "logs" / "smoke" / "live_combat_summon_debug.png"
+            save_image_unicode(dbg_path, vis)
+            print(
+                f"[Combat] 首回合召唤物实机检测: summon_count={s_cnt}, "
+                f"player_detected={stats['player_detected']} "
+                f"(要求>={self.hub.min_summons}, 已重随={self.hub.reroll_count}/{self.hub.max_rerolls}, "
+                f"调试图={dbg_path})"
+            )
+            self.hub.verified_summon_count = s_cnt
+
+        detail = {
+            "summon_count": s_cnt,
+            "player_detected": bool(stats["player_detected"]),
+            "min_summons": self.hub.min_summons,
+            "reroll_count": self.hub.reroll_count,
+            "max_rerolls": self.hub.max_rerolls,
+            "in_battle_verified": self.hub.in_battle_verified,
+        }
+
+        if mode == "inspect":
+            return CustomRecognition.AnalyzeResult(box=(20, 330, 355, 575), detail=detail)
+
+        if mode == "need_reroll":
+            if (
+                not self.hub.in_battle_verified
+                and s_cnt < self.hub.min_summons
+                and self.hub.reroll_count < self.hub.max_rerolls
+            ):
+                # 必须优先匹配真实「逃跑」按钮框
+                escape_box: Optional[tuple[int, int, int, int]] = None
+                for t, b, _ in ocr_btns:
+                    if "逃跑" in t:
+                        escape_box = (b[0], b[1], b[2], b[3])
+                        break
+                if escape_box is None:
+                    escape_box = (35, 1155, 310, 100)
+                self.hub.battle_turn1_checked = True
+                detail["decision"] = "escape_reroll"
+                return CustomRecognition.AnalyzeResult(box=escape_box, detail=detail)
+            # ITEM-3：本帧已完成权威计数，标记首回合检测完成，
+            # 避免紧随其后的 HandleCombatFight 再等一轮「血条稳定」并重复打印首回合检测
+            self.hub.battle_turn1_checked = True
+            self.hub.verified_summon_count = s_cnt
+            return None
+
+        if mode == "ready_fight":
+            if (
+                self.hub.in_battle_verified
+                or s_cnt >= self.hub.min_summons
+                or self.hub.reroll_count >= self.hub.max_rerolls
+            ):
+                if self.hub.reroll_count >= self.hub.max_rerolls and not self.hub.in_battle_verified:
+                    print(
+                        f"[Combat] 已达最大重随上限 ({self.hub.max_rerolls})，"
+                        f"当前召唤物={s_cnt}，强制开打防死循环。"
+                    )
+                self.hub.in_battle_verified = True
+                self.hub.battle_turn1_checked = True
+                # 优先 OCR 匹配「堡垒」，否则使用第二排左侧固定 ROI 兜底
+                skill_box = self.hub.skill_fallback_roi
+                for t, b, _ in ocr_btns:
+                    if self.hub.skill_keyword in t:
+                        skill_box = (b[0], b[1], b[2], b[3])
+                        break
+                detail["decision"] = "cast_fortress"
+                detail["skill_box"] = list(skill_box)
+                self.hub.skill_cached_box = tuple(int(v) for v in skill_box)
+                return CustomRecognition.AnalyzeResult(box=skill_box, detail=detail)
+            return None
+
+        return None
+
+
+class PressToFightReco(CustomRecognition):
+    """通用「长按进入战斗」确认页识别器：全屏 OCR，不依赖按钮 ROI 与按钮颜色。"""
+
+    def __init__(self, hub: RuntimeHub) -> None:
+        super().__init__()
+        self.hub = hub
+
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg):
+        if time.time() < self.hub.press_to_fight_suppressed_until:
+            return None
+        box = find_press_to_fight_button(context, argv.image)
+        if box is None:
+            return None
+        return CustomRecognition.AnalyzeResult(
+            box=box,
+            detail={
+                "center": [box[0] + box[2] // 2, box[1] + box[3] // 2],
+                "long_press_ms": self.hub.boss_long_press_ms,
+            },
+        )
+
+
+class DefeatScreenReco(CustomRecognition):
+    """战斗意外阵亡/翻车界面识别器。"""
+
+    DEFEAT_KEYWORDS = ("战败", "被击败", "你倒下了", "阵亡", "败北")
+
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg):
+        items = run_ocr_items(context, argv.image, roi=(100, 60, 520, 500))
+        for t, box, _ in items:
+            if any(k in t for k in self.DEFEAT_KEYWORDS):
+                return CustomRecognition.AnalyzeResult(
+                    box=tuple(box),
+                    detail={"defeat_text": t},
+                )
+        return None
+
+
+class VictoryScreenReco(CustomRecognition):
+    """战斗结算页识别器。
+
+    普通怪显示「胜利!」、门之守护者与头目显示「击倒头目！」、爆稀有装备/升级时标题变为「已获苦难装备！」等，
+    但所有战斗胜利结算页均带有专属「获得战利品」区域与底部绿色「继续」按钮。
+    """
+
+    VICTORY_KEYWORDS = ("胜利", "击倒", "已获", "苦难", "等级提升")
+    LOOT_KEYWORDS = ("获得战利品", "战利品", "继续")
+
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg):
+        items = run_ocr_items(context, argv.image, roi=(110, 60, 500, 460))
+        texts = [t for t, _, _ in items]
+        joined = " ".join(texts)
+        has_loot_header = "获得战利品" in joined
+        has_vic_title = any(k in joined for k in self.VICTORY_KEYWORDS)
+        if not has_loot_header and not has_vic_title:
+            return None
+
+        btm_items = run_ocr_items(context, argv.image, roi=(160, 1060, 400, 180))
+        btm_joined = " ".join(t for t, _, _ in btm_items)
+        has_continue = "继续" in btm_joined or "继续" in joined
+
+        if has_loot_header and (has_vic_title or has_continue):
+            return CustomRecognition.AnalyzeResult(
+                box=(160, 60, 400, 380),
+                detail={"victory_text": joined[:60]},
+            )
+        if has_vic_title and (any(k in joined for k in self.LOOT_KEYWORDS) or has_continue):
+            return CustomRecognition.AnalyzeResult(
+                box=(160, 60, 400, 380),
+                detail={"victory_text": joined[:60]},
+            )
+        return None
+
+
+class PressToFightConfirmAct(CustomAction):
+    """通用「长按进入战斗」确认页动作：红色最终头目与绿色门之守护者共用同一套 1650ms 长按流程。
+
+    逃跑重进后再次弹出该确认页时同样由本动作自动长按进战，进入后立即做一次开局召唤物红血条初检。
+    """
+
+    def __init__(self, hub: RuntimeHub) -> None:
+        super().__init__()
+        self.hub = hub
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        if self.hub.should_stop():
+            return False
+        ctrl = context.tasker.controller
+        box: Optional[tuple[int, int, int, int]] = None
+        if argv.box and argv.box.w > 0:
+            box = (int(argv.box.x), int(argv.box.y), int(argv.box.w), int(argv.box.h))
+        img_pre = ensure_720p(ctrl.post_screencap().wait().get())
+
+        # 长按其实已经生效、只是技能栏还没渲染时，绝不再补按：009 run2 第 5 层就在这里连按 42 次
+        if is_active_combat_command_panel(
+            img_pre, run_ocr_items(context, img_pre, roi=(0, 0, 720, 1280)), self.hub.templates_dir
+        ):
+            print("[PressToFight] 画面已是战斗指令面板（长按已生效），跳过重复长按，连击计数清零。")
+            self.hub.press_to_fight_not_ready_streak = 0
+            return True
+
+        if box is None:
+            box = find_press_to_fight_button(context, img_pre)
+        if box is None:
+            print("[PressToFight] 当前画面未检出「长按进入战斗」按钮，放弃本次确认。")
+            return False
+
+        px = box[0] + box[2] // 2
+        py = box[1] + box[3] // 2
+        lp_ms = max(1600, self.hub.boss_long_press_ms)
+        self.hub.on_battle_escaped()
+        if self.hub.is_live:
+            if self.hub.last_floor_num == self.hub.total_floors:
+                save_image_unicode(
+                    self.hub.project_root / "logs" / "smoke" / "live_floor12_boss_confirm.png",
+                    img_pre,
+                )
+        print(f"[PressToFight] 通用确认页：长按「长按进入战斗」({px}, {py}) {lp_ms}ms...")
+        ctrl_long_press(ctrl, px, py, lp_ms)
+        # 事件短轮询等技能栏就绪；召唤物只由 SummonCountReco 做唯一一次权威检测，此处不重复数血条
+        t_wait = time.time()
+        ready, entry_img = wait_for_combat_panel(
+            context, ctrl, self.hub, max_wait=self.hub.press_to_fight_wait_s
+        )
+        waited = time.time() - t_wait
+        self.hub.add_wait("进战等待", waited)
+        if self.hub.is_live:
+            dbg = self.hub.project_root / "logs" / "smoke" / "live_press_to_fight_entry.png"
+            save_image_unicode(dbg, entry_img)
+            print(
+                f"[PressToFight] 已长按进战，技能栏就绪={ready} "
+                f"(等待 {waited:.2f}s, 上限 {self.hub.press_to_fight_wait_s:.1f}s)，"
+                f"召唤物检测交由战斗首回合唯一权威检测；入场截图={dbg}"
+            )
+
+        if ready:
+            if self.hub.press_to_fight_not_ready_streak:
+                print(
+                    f"[PressToFight] 第 {self.hub.press_to_fight_not_ready_streak} 次重试后"
+                    f"技能栏就绪，连击计数清零。"
+                )
+            self.hub.press_to_fight_not_ready_streak = 0
+            return True
+
+        self.hub.press_to_fight_not_ready_streak += 1
+        tries = self.hub.press_to_fight_not_ready_streak
+        if tries < PRESS_TO_FIGHT_MAX_NOT_READY:
+            print(
+                f"[PressToFight] 第 {tries}/{PRESS_TO_FIGHT_MAX_NOT_READY} 次长按后技能栏仍未就绪，继续重试..."
+            )
+            return True
+
+        # 达到上限：立刻中止长按，交回房间重新扫描标签/重定位，绝不再连按
+        if self.hub.is_live:
+            save_image_unicode(
+                self.hub.project_root / "logs" / "smoke" / "live_press_to_fight_abort.png",
+                entry_img,
+            )
+        suppress_sec = self.hub.press_to_fight_suppress_sec
+        self.hub.press_to_fight_suppressed_until = time.time() + suppress_sec
+        self.hub.press_to_fight_suppress_sec = min(60.0, suppress_sec * 2)
+        self.hub.press_to_fight_not_ready_streak = 0
+        self.hub.relocalize_pending = True
+        self.hub.post_battle_check_pending = False
+        print(
+            f"[PressToFight][熔断] 连续 {PRESS_TO_FIGHT_MAX_NOT_READY} 次长按后技能栏仍未就绪，"
+            f"中止长按并在 {suppress_sec:.0f}s 内不再识别确认页，"
+            "退回房间重新扫描标签/重定位（009 run2 第 5 层曾在此连按 42 次白等 103s）。"
+        )
+        return True
+
+
+class CombatRerollEscapeAct(CustomAction):
+    """阶段 6：开局召唤物 < 3 时点击「逃跑」重随，并确认真正退回纪念碑房间（防止逃跑检定未过留在原战斗连耗重随次数）。"""
+
+    def __init__(self, hub: RuntimeHub) -> None:
+        super().__init__()
+        self.hub = hub
+
+    def on_escaped_back_to_room(self) -> None:
+        """SPEED-3：逃跑退回同一地块准备重进同一只怪时，跳过小地图重定位计数器清零。"""
+        self.hub.relocalize_pending = False
+        self.hub.steps_since_battle = 0
+        self.hub.navigator.blocked_streak = 0
+        print("[Combat] 逃跑重进同一目标：跳过小地图重定位，直接重新点击怪物标签进战。")
+
+    def _click_escape(self, context: Context, ctrl: Controller, x: int, y: int) -> None:
+        """点击「逃跑」；若弹出「逃离战斗 / 你确定要从战斗中逃跑吗？」确认框，则点右下「确认」真正退出战斗。"""
+        ctrl.post_click(x, y).wait()
+        if not self.hub.is_live:
+            return
+        time.sleep(0.45)
+        img = ensure_720p(ctrl.post_screencap().wait().get())
+        items = run_ocr_items(context, img, roi=(110, 360, 540, 460))
+        joined = " ".join(t for t, _, _ in items)
+        if "逃离战斗" not in joined and "逃跑" not in joined:
+            return
+        cx, cy = 500, 737
+        for t, b, _ in items:
+            if b[1] > 620 and len(t.strip()) <= 4 and t.strip() in ("确认", "确定", "是"):
+                cx, cy = int(b[0] + b[2] / 2), int(b[1] + b[3] / 2)
+                break
+        print(f"[Combat] 弹出「逃离战斗」二次确认框，点击「确认」({cx}, {cy})...")
+        save_image_unicode(
+            self.hub.project_root / "logs" / "smoke" / "live_escape_confirm_modal.png",
+            img,
+        )
+        ctrl.post_click(cx, cy).wait()
+        time.sleep(0.5)
+
+    def _is_back_in_monument_room(self, context: Context, image: np.ndarray) -> bool:
+        img = ensure_720p(image)
+        tpl_leave = imread_utf8(self.hub.templates_dir / "btn_leave_room.png")
+        if tpl_leave is not None:
+            _, lv_v, _, _ = cv2.minMaxLoc(
+                cv2.matchTemplate(img[95:210, 5:110], tpl_leave, cv2.TM_CCOEFF_NORMED)
+            )
+            if lv_v >= 0.72:
+                return True
+        top_items = run_ocr_items(context, img, roi=(15, 25, 520, 180))
+        return parse_room_floor([t for t, _, _ in top_items]) is not None
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        if self.hub.should_stop():
+            return False
+        ctrl = context.tasker.controller
+        self.hub.reroll_count += 1
+        self.hub.on_battle_escaped()
+
+        ex, ey = 190, 1205
+        if argv.box and argv.box.w > 0:
+            ex = int(argv.box.x + argv.box.w / 2)
+            ey = int(argv.box.y + argv.box.h / 2)
+
+        print(
+            f"[Combat] 开局召唤物不足 (<{self.hub.min_summons})，"
+            f"执行第 {self.hub.reroll_count}/{self.hub.max_rerolls} 次「逃跑」重随 ({ex}, {ey})！"
+        )
+        self._click_escape(context, ctrl, ex, ey)
+
+        # 离线 MockController 单测仅注入单帧图像，点击一次即完成断言
+        if not self.hub.is_live:
+            time.sleep(0.2)
+            return True
+
+        # 实机必须等待并确认真正退出战斗回到纪念碑房间；若本回合逃跑检定失败仍在战斗中，自动补点「逃跑」
+        flee_retries = 0
+        for tick in range(12):
+            if not self.hub.sleep(0.65):
+                return False
+            chk = ensure_720p(ctrl.post_screencap().wait().get())
+            if self._is_back_in_monument_room(context, chk):
+                print(
+                    f"[Combat] 已确认成功脱离战斗退回纪念碑房间 "
+                    f"(累计重随 {self.hub.reroll_count}/{self.hub.max_rerolls})，即将重新点怪进战！"
+                )
+                self.on_escaped_back_to_room()
+                return True
+
+            # 检查是否因本回合逃跑失败（怪物行动结束）再次回到战斗 6 格指令面板
+            if tick >= 2 and flee_retries < 4:
+                btns = run_ocr_items(context, chk, roi=(20, 885, 680, 390))
+                if is_active_combat_command_panel(chk, btns, self.hub.templates_dir):
+                    flee_retries += 1
+                    rx, ry = ex, ey
+                    for t, b, _ in btns:
+                        if "逃跑" in t:
+                            rx, ry = int(b[0] + b[2] / 2), int(b[1] + b[3] / 2)
+                            break
+                    print(
+                        f"[Combat] 本回合游戏内逃跑检定未过（仍在原战斗中），补点「逃跑」({rx},{ry}) [补试 {flee_retries}/4]..."
+                    )
+                    self._click_escape(context, ctrl, rx, ry)
+
+        last_chk = ensure_720p(ctrl.post_screencap().wait().get())
+        return self._is_back_in_monument_room(context, last_chk)
+
+
+class CombatCastFortressAct(CustomAction):
+    """阶段 6：召唤物 >= 3 后稳定点击技能「堡垒 III」。"""
+
+    def __init__(self, hub: RuntimeHub) -> None:
+        super().__init__()
+        self.hub = hub
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        if self.hub.should_stop():
+            return False
+        ctrl = context.tasker.controller
+        self.hub.in_battle_verified = True
+        fx = int(self.hub.skill_fallback_roi[0] + self.hub.skill_fallback_roi[2] / 2)
+        fy = int(self.hub.skill_fallback_roi[1] + self.hub.skill_fallback_roi[3] / 2)
+        if argv.box and argv.box.w > 0:
+            fx = int(argv.box.x + argv.box.w / 2)
+            fy = int(argv.box.y + argv.box.h / 2)
+
+        ctrl.post_click(fx, fy).wait()
+        # 短轮询等本次施法结算（指令面板消失或画面静止）再交回主循环，替代固定 0.95s 死等
+        wait_until(
+            ctrl,
+            self.hub,
+            lambda im: not is_active_combat_command_panel(
+                im, run_ocr_items(context, im, roi=(20, 885, 680, 390)), self.hub.templates_dir
+            ),
+            max_wait=1.2,
+            interval=0.15,
+        )
+        return True
+
+
+class CombatVictoryContinueAct(CustomAction):
+    """阶段 6：战斗「胜利!」后重置重随计数并点击底部绿色「继续」。"""
+
+    def __init__(self, hub: RuntimeHub) -> None:
+        super().__init__()
+        self.hub = hub
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        if self.hub.should_stop():
+            return False
+        ctrl = context.tasker.controller
+        self.hub.reset_battle_state()
+        img = ensure_720p(ctrl.post_screencap().wait().get())
+
+        cx, cy = 360, 1155
+        items = run_ocr_items(context, img, roi=(140, 1060, 440, 180))
+        for t, b, _ in items:
+            if "继续" in t:
+                cx, cy = int(b[0] + b[2] / 2), int(b[1] + b[3] / 2)
+                break
+
+        print(f"[Combat] 战斗胜利！点击绿色「继续」({cx}, {cy})。")
+        self.hub.relocalize_pending = True
+        self.hub.navigator.recent_step_frames.clear()
+        self.hub.prev_step_frame = None
+        self.hub.prev_step_dir = None
+        ctrl.post_click(cx, cy).wait()
+        # 短轮询等战利品页关闭回到房间，替代固定 0.95s 死等
+        wait_until(
+            ctrl,
+            self.hub,
+            lambda im: not any(
+                k in " ".join(t for t, _, _ in run_ocr_items(context, im, roi=(110, 60, 500, 460)))
+                for k in VictoryScreenReco.VICTORY_KEYWORDS
+            ),
+            max_wait=1.2,
+            interval=0.15,
+        )
+        return True
+
+
+class CombatDefeatSkipAct(CustomAction):
+    """阶段 6：翻车阵亡处理——标记当前纪念碑本轮跳过，安全退回大地图切换下一座。"""
+
+    def __init__(self, hub: RuntimeHub) -> None:
+        super().__init__()
+        self.hub = hub
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        if self.hub.should_stop():
+            return False
+        ctrl = context.tasker.controller
+        cur_m = self.hub.state.round_state.get("current_monument")
+        print(f"[Defeat] 检测到战斗翻车/阵亡！将纪念碑 [{cur_m}] 标记为本轮跳过，安全退回大地图。")
+        self.hub.state.mark_monument_failed(cur_m)
+        self.hub.forget_floor_context()
+        self.hub.reset_battle_state()
+
+        # 1. 阵亡结算页：只点「继续/离开/返回/确定」，绝不点「复活」重进同一座碑
+        clicked = False
+        for attempt in range(1, 4):
+            img = ensure_720p(ctrl.post_screencap().wait().get())
+            items = run_ocr_items(context, img, roi=(100, 600, 520, 640))
+            point: Optional[tuple[int, int]] = None
+            for t, b, _ in items:
+                if any(k in t for k in ("继续", "离开", "返回", "确定")):
+                    point = (int(b[0] + b[2] / 2), int(b[1] + b[3] / 2))
+                    break
+            if point is None:
+                if clicked:
+                    break
+                point = (360, 1155)
+            print(f"[Defeat] 阵亡结算页点击 ({point[0]}, {point[1]}) 退出战斗 (尝试 {attempt}/3)...")
+            ctrl.post_click(*point).wait()
+            clicked = True
+            if not self.hub.sleep(1.2):
+                return False
+            if is_clean_overworld_image(
+                ensure_720p(ctrl.post_screencap().wait().get()), self.hub.templates_dir
+            ):
+                print("[Defeat] 已干净退回大地图，该碑本轮跳过，切换下一座。")
+                return True
+
+        # 2. 仍停留在纪念碑房间内：强制点「离开」+ 确认退塔，保证不卡在关卡里反复重进同一座碑
+        left = exit_monument_room(ctrl, self.hub)
+        img = ensure_720p(ctrl.post_screencap().wait().get())
+        clean = is_clean_overworld_image(img, self.hub.templates_dir)
+        save_image_unicode(
+            self.hub.project_root / "logs" / "smoke" / "live_defeat_exit.png", img
+        )
+        print(
+            f"[Defeat] 退塔结果: left_room={left}, clean_overworld={clean} "
+            f"(截图=logs/smoke/live_defeat_exit.png)"
+        )
+        return True

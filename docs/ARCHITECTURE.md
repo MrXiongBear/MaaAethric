@@ -12,13 +12,18 @@ v1.1 加了一层**桌面客户端薄壳**（`gui/` + `MaaAethric.vbs`）；v1.1
 
 | 路径 | 职责 | 谁读谁写 | 状态 |
 |---|---|---|---|
-| `main.py` | 唯一入口：解析 CLI、建 MaaFramework 引擎、跑 7 阶段无人值守主循环、13 组离线单测、`--open-once/--clear-once` 受控验收 | R `config.json`+`config/modes/`+`config/user.json`+`resource/`；W `state/`、`logs/` | 已有（011 加 `--mode/--list-modes`） |
+| `main.py` | 命令行与主循环调度，支持单次开启和单碑通关 | 调用引擎和自检入口 | 已有 |
+| `custom/engine.py` | 设备连接、引擎装配、开机检查和恢复 | 配置、资源、日志 | 拆分 |
+| `tests/` | 离线回放与测试调度，入口为 `runner.py` | 样本、临时状态 | 拆分 |
 | `start.cmd` | Windows 启动器：`cd` 到自身目录、`PYTHONUTF8=1`、优先包内 `runtime\python.exe` → 回落本机 `.venv`/`python`，把参数原样转给 `main.py`；无参时结束 `pause` | R 无；W 无 | 已有 |
 | `config.json` | 公共底座参数：ADB 端口/路径、战斗（召唤物/技能）、探索（步数与开图熔断）、交互抖动、纪念碑兜底值 | 只读（`load_config()`） | 已有 |
 | `config/modes/event_monument_12f.json` | 模式配置：`mode_id`/`display_name`/`expected_floors=12`/`entry_card=event_lower`/`clear_policy=minimap_green_monsters`/`monument_order`/`four_paths`/`cooldown_seconds`/`drawer_entry` | 只读（`custom/modes.py:load_mode`） | 011 新增 |
 | `config/user.json` | 用户覆盖层：只覆盖 `adb`/`combat`/`exploration`/`interaction`/`monument` 等，升级整目录覆盖时不碰它 | 运行期可 W，启动时 R（`load_user_override`） | 011 新增（缺失即空覆盖；包内提供 user.example.json） |
 | `custom/modes.py` | 模式注册表：列模式、按 id 加载、必填键与取值校验（`expected_floors` 1~50、`entry_card` 必须在已知集合）、合并、一行摘要。合并顺序：`config.json` 先，模式里的 `monument_order`/`four_paths`/`cooldown_seconds` 只在 `config.json` 缺键时用 `setdefault` 补（**老配置优先**），最后由 `user.json` 深合并覆盖 | R 模式文件；W 无 | 011 新增 |
-| `custom/maa_custom.py` | 底座核心：`RuntimeHub` 状态中心 + 10 个 CustomRecognition + 14 个 CustomAction + `register_all_custom_components` 注册表 | R `resource/image` 模板；W `logs/smoke/` 调试图 | 已有 |
+| `custom/maa_custom.py` | `register_all_custom_components` 注册与旧导入兼容 | 无 | 拆分 |
+| `custom/runtime.py`、`rules.py` | 运行上下文、输入工具、共享常量 | 内存与会话状态 | 拆分 |
+| `custom/screen_state.py`、`overworld.py`、`monument_entry.py` | 识别与复位、抽屉寻路、进门 | 模板和现场截图 | 拆分 |
+| `custom/combat.py`、`floor_explore.py` | 战斗与结算、楼层与通关 | 模板和现场截图 | 拆分 |
 | `custom/vision_utils.py` | 纯视觉算法（不依赖 Maa）：720p 归一、OCR 结果工具之外的方向键亮暗、绿边怪检测、小地图石台图、背景位移校验、宝箱优先级、玩家模板匹配 | 无状态，纯函数 | 已有 |
 | `custom/floor_navigator.py` | 单层石台连通图：跨帧权威定位、四向邻接、BFS 最短路、受阻边封锁（含 6s TTL）、乒乓检测、残怪队列扣减 | 内存状态（由 `ExploreNormalFloorAct` 驱动） | 已有 |
 | `custom/state_manager.py` | 落盘持久化：`state/monument_timers.json`（每碑 opened_at）与 `state/round_state.json`（阶段/已开/已通关/翻车/四路去重/当前碑） | R/W `state/` | 已有 |
@@ -28,7 +33,7 @@ v1.1 加了一层**桌面客户端薄壳**（`gui/` + `MaaAethric.vbs`）；v1.1
 | `resource/pipeline/unit_tests.json` | 单测专用 15 节点（`TestCombatSingleStep`、`TestPressToFightConfirm`、`TestSelectEventCard`、`TestEntryRoomAnyFloor` …） | 框架读（仅 `--test-*`） | 已有 |
 | `resource/image/` | 19 个 720p 模板：世界地图 4 碑 + 1× 备份 + 方向键 4 + 关闭 X / 离开 / 小地图玩家 / 确认框 / 旅行至此 / 继续旅程等 | R（`hub.templates_dir`） | 已有 |
 | `resource/model/ocr/` | 本地离线 OCR：`det.onnx`(4.7 MB) + `rec.onnx`(10.8 MB) + `keys.txt`，`resource.post_bundle` 时装载 | 框架读 | 已有 |
-| `resource/samples/` | 单测用 720p 实机截图，发布包自带；`main.py:SAMPLE_DIRS` 按「samples → logs/smoke → F: 原截图目录」顺序回落 | R 只读 | 011 新增（37 张，发布包自带；仍保留后两级回落） |
+| `resource/samples/` | 自检截图，`tests/support.py` 优先读取随包样本，再查本机 `logs/smoke` | 只读 | 随包 |
 | `state/` | 运行期持久化（`monument_timers.json`、`round_state.json`），中断重启靠它续打 | R/W（`StateManager`） | 运行时自动创建（**release 包不含**） |
 | `logs/` | 运行日志与验收截图：`maafw.log`（框架写）+ `logs/smoke/*.png`（`save_image_unicode` 写） | W 只写 | 运行时自动创建（**release 包不含**） |
 | `docs/` | 架构与使用文档（本文件） | 只读 | 011 新增 |
@@ -39,7 +44,7 @@ v1.1 加了一层**桌面客户端薄壳**（`gui/` + `MaaAethric.vbs`）；v1.1
 | 功能 | 实现位置 | 关键阈值 / 说明 |
 |---|---|---|
 | 7 阶段无人值守主循环 | `main.py:run_unattended_loop` | Phase 1 开 4 碑 → Phase 2 日常槽位 → Phase 3~6 清怪/选箱/头目/离开 → Phase 7 冷却监控 → 新一轮 |
-| 开机画面自检与断点续打 | `main.py:inspect_live_screen`、`custom/maa_custom.py:classify_screen_state` | 分 `overworld/combat/monument_room/daily_modal/other_modal`；已在关卡内直接接 Phase 2 |
+| 开机画面自检与断点续打 | `custom/engine.py:inspect_live_screen`、`custom/screen_state.py:classify_screen_state` | 关卡内直接接 Phase 2 |
 | 左侧地点抽屉直达切碑 | `TravelToMonumentAct._jump_via_drawer` / `_find_drawer_row` | 抽屉 ROI `(0,40,360,1140)`；展开点 `(28,700)`；关抽屉 `(360,1195)` |
 | 世界地图模板匹配 + 各碑偏移落点 | `match_map_template`、`MONUMENT_MAP_META`、`_click_pin_after_drawer_jump` | 偏移 瓦肯(264,190)/以斯拉(-60,-60)/索尔(310,184)/狄蜜特(81,195)；匹配阈值 0.84 |
 | 面板变体兜底（双卡 / 单卡 / 无浮窗） | `SelectEventCardAndOpenAct.run`、`find_resume_button`、`_monument_entry_cards_open` | 双卡点下方活动卡；单卡「大纪念碑…继续」点「继续」；寻路终点在门内直接接选卡 |

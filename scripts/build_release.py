@@ -40,6 +40,7 @@ PROJECT_ITEMS = (
     "config.json",
     "docs",
     "custom",
+    "tests",
     "gui",
     "resource",
     "config",
@@ -60,7 +61,7 @@ EXCLUDE_ANY = {
     "STOP.txt",
 }
 # 用户覆盖层不进包（每个人的配置不同），只放示例文件
-EXCLUDE_FILES = {"config/user.json"}
+EXCLUDE_FILES = {"config/user.json", "scripts/move-codex-home.ps1", "scripts/rollback115.ps1"}
 
 # 第三方包必须带上的：视觉（cv2/numpy）+ MaaFramework 运行时（maa/MaaAgentBinary）+ 依赖
 RUNTIME_PACKAGES = ("cv2", "numpy", "numpy.libs", "maa", "MaaAgentBinary", "strenum")
@@ -285,6 +286,15 @@ def check_required_files(stage: Path, with_runtime: bool) -> None:
         "resource/model/ocr/rec.onnx",
         "resource/model/ocr/keys.txt",
         "custom/maa_custom.py",
+        "custom/runtime.py",
+        "custom/rules.py",
+        "custom/engine.py",
+        "custom/combat.py",
+        "custom/screen_state.py",
+        "custom/overworld.py",
+        "custom/monument_entry.py",
+        "custom/floor_explore.py",
+        "tests/runner.py",
         "custom/vision_utils.py",
         "custom/floor_navigator.py",
         "custom/state_manager.py",
