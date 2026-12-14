@@ -155,8 +155,7 @@ def read_image_unicode(path: Path | str) -> np.ndarray:
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"未找到图像文件: {p}")
-    buf = np.fromfile(str(p), dtype=np.uint8)
-    img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+    img = imread_utf8(p)
     if img is None:
         raise RuntimeError(f"解码图像失败: {p}")
     return ensure_720p(img)
@@ -167,6 +166,8 @@ def read_image_unicode(path: Path | str) -> np.ndarray:
 
 def check_stop_signal(hub: RuntimeHub, tasker: Optional[Tasker] = None) -> None:
     """检查 STOP.txt 或 stop_requested，若触发则通知 Tasker 停止并抛出 GracefulStopRequested。"""
+    if hub.fatal_reason:
+        raise GracefulStopRequested(hub.fatal_reason)
     if hub.should_stop():
         reason = f"检测到停机文件 {hub.stop_file}" if hub.stop_file.exists() else "收到中断指令"
         if tasker is not None and tasker.running:
@@ -501,6 +502,16 @@ def build_adb_controller(config: dict[str, Any], adb_path: str, address: str) ->
     )
 
 
+def offline_hub(config):
+    # 隔离模拟计时、模拟通关和故障截图，避免自检篡改实机状态或覆盖取证图。
+    sandbox = tempfile.TemporaryDirectory(prefix="MaaAethric-")
+    hub = RuntimeHub(sandbox.name, config)
+    hub._test_sandbox = sandbox
+    hub.templates_dir = PROJECT_ROOT / "resource" / "image"
+    hub.is_live = False
+    return hub
+
+
 def build_maa_engine(
     config: dict[str, Any],
     controller: Optional[Any] = None,
@@ -513,7 +524,7 @@ def build_maa_engine(
     if quiet_stdout:
         Tasker.set_stdout_level(LoggingLevelEnum.Error)
 
-    hub = RuntimeHub(PROJECT_ROOT, config)
+    hub = offline_hub(config) if isinstance(controller, CustomController) else RuntimeHub(PROJECT_ROOT, config)
     resource = Resource()
     register_all_custom_components(resource, hub)
 
@@ -919,10 +930,19 @@ def run_test_press_confirm(config: dict[str, Any]) -> bool:
             four_paths=hub.four_paths,
         )
         hub.target_monument_to_open = hub.monument_order[0]
+        overworld = read_image_unicode(sample_path("屏幕截图 2026-12-10 121550.png"))
+        confirm = read_image_unicode(sample_path("sample_leave_confirm.png"))
+        floors = []
+        def on_leave(x, y):
+            floors.append(hub.last_floor_num)
+            return confirm if x < 100 else overworld
+        mock_ctrl.on_click_hook = on_leave
         job4 = tasker.post_task("TestEntryRoomAnyFloor").wait()
+        mock_ctrl.on_click_hook = None
         clicks = [ev for ev in mock_ctrl.events if ev.kind == "click"]
         remaining = hub.state.get_remaining_cooldown(hub.monument_order[0])
-        entered_floor = hub.last_floor_num
+        entered_floor = floors[0]
+        assert hub.last_floor_num == 0 and len(clicks) == 2
         assert job4.succeeded, "「房间 2 OF 12」进塔识别节点执行失败"
         assert entered_floor == 2, f"楼层解析异常: {entered_floor}"
         assert clicks and abs(clicks[0].x - 53) <= 8 and abs(clicks[0].y - 148) <= 8, f"未点击左上「离开」: {clicks}"
@@ -1143,9 +1163,12 @@ def run_test_nav(config: dict[str, Any]) -> bool:
     hub.navigator.reset(3)
     hub.navigator.steps_taken = 5
     hub.floor_step_overflow_handled = False
-    mock_ctrl.set_image_sequence([img_mm_a])
+    mock_ctrl.set_image_sequence([img_mm_a, room_frame, room_frame,
+        read_image_unicode(sample_path("sample_leave_confirm.png")),
+        read_image_unicode(sample_path("屏幕截图 2026-12-10 121550.png"))])
     mock_ctrl.clear_events()
-    assert act._handle_step_overflow(mock_ctrl, room_frame) is True
+    assert act._handle_step_overflow(mock_ctrl, room_frame) is False
+    assert not hub.fatal_reason
     leave_clicks = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click" and (e.x, e.y) == (53, 148)]
     assert leave_clicks, f"仍有残怪时必须点「离开」安全放弃本层: {mock_ctrl.events}"
     assert hub.navigator.steps_taken == 0, "放弃本层后步数计数必须清零"
@@ -1171,8 +1194,8 @@ def run_test_nav(config: dict[str, Any]) -> bool:
     mock_ctrl.clear_events()
     assert act._dismiss_leave_confirm(mock_ctrl, confirm_sample) is True
     yes_clicks = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
-    assert yes_clicks == [(500, 735)], f"未点「确认」: {yes_clicks}"
-    print("  [12] 离开纪念碑二次确认框: 识别成功并点击「确认」(500,735) [PASS]")
+    assert yes_clicks == [has_leave_confirm(confirm_sample, hub.templates_dir)["pos"]], yes_clicks
+    print(f"  [12] 离开纪念碑二次确认框: 识别成功并点击「确认」{yes_clicks} [PASS]")
 
     # [13] 方向优先级参与探索排序：朝最近绿边怪的轴优先被选为下一步
     hub.navigator.reset(2)
@@ -1582,7 +1605,7 @@ def run_test_004(config: dict[str, Any]) -> bool:
 
     # [1] ITEM-2 默认值：召唤物检测与 <3 逃跑重随默认关闭
     assert config.get("combat", {}).get("enable_summon_check") is False, "config 默认必须关闭召唤物检测"
-    hub = RuntimeHub(PROJECT_ROOT, config)
+    hub = offline_hub(config)
     assert hub.enable_summon_check is False
     print("  [1] config.combat.enable_summon_check 默认 False（不数血条、不逃跑重随）[PASS]")
 
@@ -1951,7 +1974,7 @@ def run_test_008(config: dict[str, Any]) -> bool:
     print("  [3] 同碑内 1 层回退被护栏拉回已知层，新碑/正常推进不受影响 [PASS]")
 
     # [3c] 防抖记忆 + 退塔清上下文：跨碑残留必须被清掉
-    hub_g = RuntimeHub(PROJECT_ROOT, config)
+    hub_g = offline_hub(config)
     hub_g.last_floor_num = 3
     frames, secs = hub_g.note_floor_reading(11)
     assert frames == 1 and secs >= 0.0, (frames, secs)
@@ -2581,7 +2604,7 @@ def sanitize_stale_round_state_on_overworld(hub: RuntimeHub) -> None:
         hub.state.set_phase("opening")
 
 
-def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> str:
+def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_round: bool = False) -> str:
     """执行完整 7 阶段《Hero of Aethric》活动纪念碑无人值守挂机闭环。
 
     所有退出路径都必须返回一句中文停机原因（由 main 统一打印），杜绝进程无声退出。
@@ -2597,7 +2620,14 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
         hub.state.start_new_round()
     # 每次新起 bot 进程 = 新一次挂机会话：轮次从「第 1 轮」重新计数、本次通关次数清零。
     # 冷却计时器（monument_timers.json）与历史累计通关次数保持不变，重启不丢真实冷却。
-    hub.state.begin_session()
+    _, boot_info = inspect_live_screen(tasker, ctrl, hub)
+    boot_scr = boot_info["screen"]
+    boot_floor = boot_info.get("floor") or (0, 0)
+    wrong_mode = is_wrong_monument_mode(boot_floor[1], hub.expected_floors)
+    hub.state.begin_session(
+        resume_active=boot_scr in ("combat", "monument_room") and not wrong_mode,
+        lifetime_s=hub.monument_lifetime_s,
+    )
 
     print("==============================================================")
     print(" 《Hero of Aethric》活动纪念碑全自动脚本已启动 (MaaFramework)")
@@ -2608,8 +2638,6 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
     print_state_banner(hub)
 
     # ---------- 开机画面自检与断点续打 (Startup Screen Detector) ----------
-    _, boot_info = inspect_live_screen(tasker, ctrl, hub)
-    boot_scr = boot_info["screen"]
     print(
         f"[Startup Detector] 开机画面识别结果: screen={boot_scr}, "
         f"sub_state={boot_info['sub_state']}, floor={boot_info['floor']}"
@@ -2620,7 +2648,15 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
         if boot_info["sub_state"] == "minimap_open":
             ctrl.post_click(360, 1185).wait()
             interruptible_sleep(0.85, hub, tasker)
-        run_task_interruptible(tasker, hub, "ClearActiveMonument")
+        if wrong_mode or boot_info["sub_state"] == "leave_confirm":
+            print("[Startup Detector] 检测到其他模式或退塔确认框，先核实退出结果。")
+            if not exit_monument_room_or_abort(ctrl, hub, ocr_items=lambda im: ocr_screen_items(tasker, hub, im)):
+                return hub.fatal_reason
+            hub.state.set_current_monument(None)
+        else:
+            run_task_interruptible(tasker, hub, "ClearActiveMonument")
+            if hub.fatal_reason:
+                return hub.fatal_reason
         # 当前纪念碑打完退回大地图后，优先进入 Phase 2 检查日常活动槽位是否还有剩余未打纪念碑
         guard_state = recover_to_clean_overworld(tasker, ctrl, hub)
         if guard_state != "overworld":
@@ -2657,6 +2693,8 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False) -> st
 
     while True:
         check_stop_signal(hub, tasker)
+        if one_round and hub.state.round_state["session_round"] > 1:
+            return "已切到第 2 轮，按单轮限制停止，未开启新碑"
         if hub.fatal_reason:
             return hub.fatal_reason
         opened_before = len(hub.state.round_state.get("opened_monuments", []))
@@ -2928,6 +2966,9 @@ def run_test_013(config: dict[str, Any]) -> bool:
         == 120
     )
     assert collect_drawer_cd(row_items, 300) is None, "别的行的冷却不能算进来"
+    assert collect_drawer_cd([("1 分钟", [65, 845, 90, 20], 1.0)] + row_items, 915) == 110
+    assert collect_drawer_cd([("1 小时", [65, 845, 90, 20], 1.0),
+                              ("1 分钟", [65, 942, 90, 20], 1.0)], 915) == 1
     print("  [2] 抽屉行聚合: 拆框「1 小时」+「50 分钟」->110 / 整点「2 小时」->120 / 跨行不误取 [PASS]")
 
     # [3] 下卡文案：正文小写叙述句排除，全大写卡名命中，多行命中取最下面那行
@@ -2993,7 +3034,7 @@ def run_test_013(config: dict[str, Any]) -> bool:
     assert ocr_pt is not None, "模板漏检时 OCR 必须能兜底找到退塔确认按钮"
     assert ocr_pt[0] > 620, f"构造样本的确认按钮应落在模板 ROI 之外: {ocr_pt}"
     overworld_img = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 121550.png")))
-    mock_ctrl.set_image_sequence([mixed, mixed, overworld_img])
+    mock_ctrl.set_image_sequence([room_img, mixed, overworld_img])
     mock_ctrl.clear_events()
     hub.fatal_reason = ""
     assert exit_monument_room(mock_ctrl, hub, max_tries=1, ocr_items=ocr_fn) is True
@@ -3018,9 +3059,7 @@ def run_test_013(config: dict[str, Any]) -> bool:
     mock_ctrl.set_image_sequence([mixed] * 8)
     mock_ctrl.clear_events()
     hub.fatal_reason = ""
-    fatal_png = PROJECT_ROOT / "logs" / "smoke" / "leave_room_failed.png"
-    if fatal_png.exists():
-        fatal_png.unlink()
+    fatal_png = hub.project_root / "logs" / "smoke" / "leave_room_failed.png"
     assert exit_monument_room_or_abort(mock_ctrl, hub, max_tries=1, ocr_items=ocr_fn) is False
     assert hub.fatal_reason, "退塔失败必须写出停机原因"
     assert fatal_png.exists(), "退塔失败必须落盘现场截图"
@@ -3044,9 +3083,7 @@ def run_test_013(config: dict[str, Any]) -> bool:
     print(f"  [8] 弹窗动画竞态: 空白帧+仅标题帧都不抢跑，第 3 帧完整面板后才点下卡 {click_w[:1]} [PASS]")
 
     # [9] 等满超时仍只有标题：放弃本次开启 + 落盘现场帧，且绝不盲点固定坐标
-    fail_png = PROJECT_ROOT / "logs" / "smoke" / "live_modal_locate_failed.png"
-    if fail_png.exists():
-        fail_png.unlink()
+    fail_png = hub.project_root / "logs" / "smoke" / "live_modal_locate_failed.png"
     mock_ctrl.set_image(title_only)
     mock_ctrl.clear_events()
     ok_t, _ = run_task_interruptible(
@@ -3101,9 +3138,12 @@ def run_test_013(config: dict[str, Any]) -> bool:
         sm.begin_session()
         assert sm.round_state["session_round"] == 1, sm.round_state
         sm.set_current_monument("瓦肯纪念碑")
+        for invalid in [(0, 0), (0, 12), (13, 12), (13, 13), (7, 7)]:
+            assert not sm.mark_monument_completed("瓦肯纪念碑", *invalid)
         assert sm.mark_monument_completed(floor_num=2, total_floors=12) is False, "2/12 层绝不许标已通关"
         assert "瓦肯纪念碑" not in sm.round_state["completed_monuments"], sm.round_state
         assert sm.mark_monument_completed(floor_num=12, total_floors=12) is True
+        assert not sm.mark_monument_completed("瓦肯纪念碑", 12, 12)
         assert sm.round_state["session_clear_counts"]["瓦肯纪念碑"] == 1
         assert sm.round_state["total_clear_counts"]["瓦肯纪念碑"] == 1
         sm.start_new_round()
@@ -3117,6 +3157,31 @@ def run_test_013(config: dict[str, Any]) -> bool:
         assert sm.round_state["session_clear_counts"] == {}, "新会话本次计数清零"
         assert sm.round_state["total_clear_counts"]["瓦肯纪念碑"] == 1, "累计通关次数跨会话保留"
         assert abs(sm.get_remaining_cooldown("瓦肯纪念碑") - cd_before) < 5, "冷却计时器不许被会话重置"
+        from gui import server
+        from unittest.mock import patch
+        opened_before_sync = sm.timers["monuments"]["瓦肯纪念碑"]["opened_at"]
+        sm.sync_remaining_from_game("瓦肯纪念碑", 110 * 60)
+        sm = StateManager(td)
+        assert sm.timers["monuments"]["瓦肯纪念碑"]["opened_at"] == opened_before_sync
+        assert 6598 <= sm.get_remaining_cooldown("瓦肯纪念碑") <= 6600
+        with patch.object(server, "STATE_DIR", sm.state_dir):
+            record = next(m for m in server.collect_monuments()["monuments"] if m["short"] == "瓦肯")
+            assert 6598 <= record["remaining"] <= 6600, record
+            assert record["total_clears"] == 1 and record["session_clears"] == 0
+            assert record["opened_iso"] == sm.timers["monuments"]["瓦肯纪念碑"]["opened_iso"]
+        sm.record_monument_opened("瓦肯纪念碑")
+        assert 3598 <= sm.get_remaining_cooldown("瓦肯纪念碑") <= 3600
+        sm.set_phase("clearing")
+        sm.set_current_monument("瓦肯纪念碑")
+        sm.mark_path_used("野兽之路")
+        sm.begin_session(resume_active=True)
+        assert sm.round_state["used_paths"] == ["野兽之路"]
+        assert sm.mark_monument_completed(floor_num=12, total_floors=12)
+        assert sm.round_state["total_clear_counts"]["瓦肯纪念碑"] == 2
+        sm.record_monument_opened("索尔纪念碑", timestamp=time.time() - 8000)
+        sm.set_current_monument("索尔纪念碑")
+        sm.begin_session(resume_active=True)
+        assert sm.round_state["current_monument"] is None and sm.round_state["used_paths"] == []
     print(
         "  [13] 状态护栏: 2/12 层拒绝标已通关 / 12/12 才 +1 次 / 新会话轮次归 1 且累计与冷却保留 [PASS]"
     )
@@ -3152,6 +3217,46 @@ def run_test_013(config: dict[str, Any]) -> bool:
     hub.state.save_round_state()
     print("  [14] 通关页判定: 真通关页命中并记 1 次 / 退塔确认框不命中，测试后状态已还原 [PASS]")
 
+    from custom.maa_custom import resume_journey_point, ExploreNormalFloorAct
+    from types import SimpleNamespace
+    new_confirm = read_image_unicode(sample_path("leave_20261214.png"))
+    hit = has_leave_confirm(new_confirm, hub.templates_dir)
+    assert hit["found"] and abs(hit["pos"][1] - 706) < 10, hit
+    resume = read_image_unicode(sample_path("resume_20261214.png"))
+    resume_pt = resume_journey_point(None, resume, imread_utf8(hub.templates_dir / "btn_resume_journey.png"))
+    assert resume_pt and 510 < resume_pt[1] < 600
+    print(f"  [15] 实机新布局回放：退塔确认 {hit['pos']}、继续旅程 {resume_pt} [PASS]")
+
+    # 识别时是宝箱，等到动作真正执行时已切为战利品页。
+    settled3 = read_image_unicode(sample_path("settled_20261213.png"))
+    mock_ctrl.set_image_sequence([normal_chest, settled3])
+    mock_ctrl.clear_events()
+    ok_race, _ = run_task_interruptible(
+        tasker, hub, "HandleChestSelection", {"HandleChestSelection": {"next": []}}
+    )
+    assert ok_race and not mock_ctrl.events, mock_ctrl.events
+    print("  [16] 选箱等待中变为结算页，取消所有后续点击 [PASS]")
+
+    hub.sync_floor(7, 12)
+    hub.navigator.current_platform_id = 2
+    for _ in range(2):
+        hub.note_tag_point_miss(328, 523)
+    assert hub.tag_point_blacklisted(328, 523)
+    assert not hub.tag_point_blacklisted(328, 382)
+    hub.navigator.current_platform_id = 3
+    assert not hub.tag_point_blacklisted(328, 523)
+    hub.navigator.current_platform_id = 2
+    guard = read_image_unicode(sample_path("guard_20261213.png"))
+    mock_ctrl.clear_events()
+    mock_ctrl.set_image_sequence([guard, new_confirm, overworld_img])
+    hub.state.set_current_monument("瓦肯纪念碑")
+    with patch("custom.maa_custom.run_ocr_items", return_value=[]):
+        assert not ExploreNormalFloorAct(hub)._escape_floor_when_navigation_stuck(
+            SimpleNamespace(), mock_ctrl, guard
+        )
+    assert [(ev.x, ev.y) for ev in mock_ctrl.events] == [(53, 148), hit["pos"]]
+    assert not hub.fatal_reason and "瓦肯纪念碑" in hub.state.round_state["failed_monuments"]
+    print("  [17] 第七层误点仅屏蔽同台同位置，退塔两次点击后退出探索 [PASS]")
     print("========== [TEST-013] 全部断言通过！ ==========")
     return True
 
@@ -3218,6 +3323,7 @@ def main() -> int:
         help="运行桌面 GUI 薄壳自检（HTTP 接口 / 配置隔离 / 子进程启停 / 关窗无心跳自动清理）",
     )
     parser.add_argument("--test-all", action="store_true", help="依次运行全部单模块单元测试")
+    parser.add_argument("--one-round", action="store_true", help="实机只跑一轮，切换到第 2 轮时停止")
     parser.add_argument("--probe-live", action="store_true", help="连接实机 MuMu 12 探测分辨率与实时画面自检")
     parser.add_argument("--reset-state", action="store_true", help="重置 state/round_state.json 后从 Phase 1 全新启动")
     parser.add_argument(
@@ -3337,7 +3443,7 @@ def main() -> int:
             return run_clear_once_controlled(config, args.clear_once.strip())
         if args.open_once:
             return run_open_once_controlled(config, args.open_once.strip())
-        exit_reason = run_unattended_loop(config, reset_state=args.reset_state)
+        exit_reason = run_unattended_loop(config, reset_state=args.reset_state, one_round=args.one_round)
         print(f"\n[Exit] 无人值守主循环结束：{exit_reason}。状态已安全保存至 state/ 目录。")
     except (KeyboardInterrupt, GracefulStopRequested) as exc:
         print(f"\n[Exit] 脚本已优雅停机 ({exc})，状态已安全保存至 state/ 目录。")

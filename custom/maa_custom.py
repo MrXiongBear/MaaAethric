@@ -29,7 +29,6 @@ from .state_manager import StateManager
 from .vision_utils import (
     CHEST_CLICK_POINTS,
     DPAD_CLICK_POINTS,
-    LEAVE_CONFIRM_CLICK_POINT,
     count_left_summon_bars,
     detect_background_shift,
     detect_dpad_passable,
@@ -110,7 +109,8 @@ def collect_drawer_cd(
         for t, b, _ in items
         if ("时" in t or "分" in t)
         and re.search(r"\d", t)
-        and abs((b[1] + b[3] / 2) - name_y) < radius
+        # 倒计时在碑名下方约 37px，上一座的倒计时在本行上方约 60px。
+        and 0 < (b[1] + b[3] / 2) - name_y < radius
     ]
     if not near:
         return None
@@ -309,6 +309,7 @@ class RuntimeHub:
             cooldown_seconds=self.cooldown_seconds,
             monument_order=self.monument_order,
             four_paths=self.four_paths,
+            expected_floors=self.expected_floors,
         )
         self.navigator = FloorNavigator()
 
@@ -329,11 +330,10 @@ class RuntimeHub:
         self.floor_reading_since: float = 0.0
         self.total_floors: int = int(mode_cfg.get("expected_floors", EVENT_MONUMENT_FLOORS))
         self.target_monument_to_open: Optional[str] = None
-        # 记录当前格尝试点击却未进入战斗的远端标签位置，避免原地重复点击隔壁房间的标签
-        self.ignored_far_tags_at_pos: dict[tuple[int, int], int] = {}
         # 同一屏幕坐标被当成怪物标签点过却进不了战斗的次数（半径 24px 容差内累计 ≥2 即本层拉黑，
         # 防止「X生命药水」这类物品名被反复误点）
-        self.ignored_tag_points: dict[tuple[int, int], int] = {}
+        self.ignored_tag_points: dict[tuple[object, int, int], int] = {}
+        self.minimap_failures = 0
         # 小地图导航仪：朝最近绿边怪推进的动态方向优先级（None = 尚未定位）
         self.nav_priority: Optional[list[str]] = None
         self.last_success_dir: Optional[str] = None
@@ -407,18 +407,22 @@ class RuntimeHub:
         if _JITTER_ENABLED and hi > 0:
             self.sleep(_JITTER_RNG.uniform(lo, hi) / 1000.0)
 
+    def _tag_location(self):
+        nav = self.navigator
+        return nav.current_platform_id if nav.current_platform_id is not None else nav.pos
+
     def tag_point_blacklisted(self, x: int, y: int, radius: int = 24) -> bool:
         """该屏幕坐标附近（默认 24px 容差，含相邻桶累加）是否已因「点了没进战」被拉黑。"""
         bx, by = int(x) // radius, int(y) // radius
         total = 0
         for gx in (bx - 1, bx, bx + 1):
             for gy in (by - 1, by, by + 1):
-                total += self.ignored_tag_points.get((gx, gy), 0)
+                total += self.ignored_tag_points.get((self._tag_location(), gx, gy), 0)
         return total >= 2
 
     def note_tag_point_miss(self, x: int, y: int, radius: int = 24) -> int:
         """记录一次「点这个坐标的标签没进战」，返回该点位累计次数。"""
-        key = (int(x) // radius, int(y) // radius)
+        key = (self._tag_location(), int(x) // radius, int(y) // radius)
         self.ignored_tag_points[key] = self.ignored_tag_points.get(key, 0) + 1
         return self.ignored_tag_points[key]
 
@@ -467,7 +471,7 @@ class RuntimeHub:
             self.last_floor_num = cur_floor
             self.floor_enter_ts = now_ts
             self.navigator.reset(cur_floor)
-            self.ignored_far_tags_at_pos.clear()
+            self.minimap_failures = 0
             self.nav_priority = None
             self.last_success_dir = None
             self.steps_since_battle = 0
@@ -1868,7 +1872,8 @@ class MonsterTagReco(CustomRecognition):
         if not candidates:
             return None
 
-        candidates.sort(key=lambda item: item[0])
+        # 同台会把人物像素读成「可年」等噪声，优先点有明确文案的怪。
+        candidates.sort(key=lambda item: ("镇守者" not in item[1], item[0]))
         _, best_txt, best_box = candidates[0]
         return CustomRecognition.AnalyzeResult(
             box=tuple(best_box),
@@ -1891,6 +1896,18 @@ def is_monster_tag_text(text: str, pickup_ground_chest: bool = False) -> bool:
     return len(meaningful) >= 2
 
 
+def leave_confirm_point(img, hub, ocr_items=None):
+    hit = has_leave_confirm(img, hub.templates_dir)
+    pt = hit["pos"] if hit["found"] else None
+    if pt is None and ocr_items is not None:
+        pt = find_leave_confirm_click_point(ocr_items(img))
+    if pt is not None:
+        print(f"[LeaveRoom] 确认位置={pt} 模板分数={hit['score']:.3f} 来源={'模板' if hit['found'] else 'OCR'}")
+        if hub.is_live:
+            imwrite_utf8(hub.project_root / "logs" / "smoke" / f"live_leave_confirm_{time.time_ns()}.png", img)
+    return pt
+
+
 def exit_monument_room(
     ctrl: Controller,
     hub: RuntimeHub,
@@ -1906,46 +1923,27 @@ def exit_monument_room(
     """
     for attempt in range(1, max_tries + 1):
         img = ensure_720p(ctrl.post_screencap().wait().get())
-        if not has_leave_room_button(img, hub.templates_dir):
+        if hub.should_stop():
+            return False
+        if is_clean_overworld_image(img, hub.templates_dir):
             hub.forget_floor_context()
             return True
-        print(
-            f"[LeaveRoom] 仍在纪念碑房间内，点击左上「离开」{LEAVE_ROOM_BUTTON_PT} "
-            f"退塔 (尝试 {attempt}/{max_tries})..."
-        )
-        ctrl.post_click(*LEAVE_ROOM_BUTTON_PT).wait()
-        if not hub.sleep(0.9):
-            return False
-
-        after = ensure_720p(ctrl.post_screencap().wait().get())
-        confirm = has_leave_confirm(after, hub.templates_dir)
-        click_pt: Optional[tuple[int, int]] = None
-        if confirm.get("found"):
-            print(
-                f"[LeaveRoom] 弹出「离开纪念碑」二次确认框 (模板 score={confirm['score']:.2f})，"
-                f"点击「确认」{LEAVE_CONFIRM_CLICK_POINT}..."
-            )
-            click_pt = LEAVE_CONFIRM_CLICK_POINT
-        elif ocr_items is not None:
-            ocr_pt = find_leave_confirm_click_point(ocr_items(after))
-            if ocr_pt is not None:
-                print(
-                    f"[LeaveRoom] 模板未命中 (score={float(confirm.get('score') or 0.0):.2f})，"
-                    f"改由 OCR 兜底找到退塔确认按钮 {ocr_pt}，点击「确认」..."
-                )
-                click_pt = ocr_pt
-            else:
-                print(
-                    f"[LeaveRoom] 模板与 OCR 均未找到退塔确认按钮 "
-                    f"(score={float(confirm.get('score') or 0.0):.2f})，下一轮复检。"
-                )
+        click_pt = leave_confirm_point(img, hub, ocr_items)
+        if click_pt is None:
+            if has_leave_room_button(img, hub.templates_dir):
+                print(f"[LeaveRoom] 点击左上「离开」 (尝试 {attempt}/{max_tries})")
+                ctrl.post_click(*LEAVE_ROOM_BUTTON_PT).wait()
+            if not hub.sleep(0.9):
+                return False
+            after = ensure_720p(ctrl.post_screencap().wait().get())
+            click_pt = leave_confirm_point(after, hub, ocr_items)
         if click_pt is not None:
             ctrl.post_click(*click_pt).wait()
             if not hub.sleep(1.2):
                 return False
 
     final = ensure_720p(ctrl.post_screencap().wait().get())
-    left = not has_leave_room_button(final, hub.templates_dir)
+    left = is_clean_overworld_image(final, hub.templates_dir)
     if left:
         hub.forget_floor_context()
         return True
@@ -2073,6 +2071,19 @@ class DailyBadgeOnOverworldReco(CustomRecognition):
 
 
 # ==================== 自定义动作 (Custom Actions) ====================
+
+
+def resume_journey_point(context, img, template):
+    """星光树等入口会改变按钮高度，仅在左侧菜单中定位。"""
+    if template is not None:
+        roi = img[400:660, 5:115]
+        _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(roi, template, cv2.TM_CCOEFF_NORMED))
+        if score >= 0.68:
+            return (5 + loc[0] + template.shape[1] // 2, 400 + loc[1] + template.shape[0] // 2)
+    for t, b, _ in run_ocr_items(context, img, roi=(0, 400, 120, 270)):
+        if "继续旅程" in t.replace(" ", ""):
+            return (int(b[0] + b[2] / 2), int(b[1] + b[3] / 2))
+    return None
 
 
 class TravelToMonumentAct(CustomAction):
@@ -2288,6 +2299,8 @@ class TravelToMonumentAct(CustomAction):
             if row is not None:
                 text, box = row
                 name_y = box[1] + box[3] / 2
+                if self.hub.is_live:
+                    imwrite_utf8(self.hub.project_root / "logs" / "smoke" / f"live_drawer_{short_kw}.png", img)
                 # 冷却时间可能是一整框「1 小时 50 分钟」，也可能被 OCR 拆成「1 小时」+「50 分钟」两框，
                 # 整点冷却（「2 小时」）更是连「分」字都没有，所以按行收集再按 x 拼接后统一解析。
                 return text, box, collect_drawer_cd(items, name_y)
@@ -2368,6 +2381,8 @@ class TravelToMonumentAct(CustomAction):
             score, loc, hit_scale = match_map_template(
                 img, tpl, scales=MAP_MATCH_SCALES + (0.4, 0.5, 0.6, 2.0, 2.5, 3.0, 4.0)
             )
+            if self.hub.is_live:
+                imwrite_utf8(self.hub.project_root / "logs" / "smoke" / f"live_map_{meta['template']}", img)
             if score >= MAP_MATCH_THRESHOLD:
                 dx, dy = scale_click_offset(meta.get("click_offset") or (0, 0), hit_scale)
                 cx = max(45, min(680, loc[0] + dx))
@@ -2455,6 +2470,12 @@ class TravelToMonumentAct(CustomAction):
                         int(b_loc[0] + tpl_btn.shape[1] // 2),
                         int(b_loc[1] + tpl_btn.shape[0] // 2),
                     )
+            if not has_btn:
+                for t, b, _ in run_ocr_items(context, shot, roi=(120, 930, 480, 195)):
+                    if "旅行至此" in t.replace(" ", ""):
+                        btn_pt = (int(b[0] + b[2] / 2), int(b[1] + b[3] / 2))
+                        has_btn = True
+                        break
             if not has_btn:
                 print(f"[Drawer] 落点 ({x},{y}) 未弹「旅行至此」(score={b_val:.3f})，换下一个")
                 continue
@@ -2825,20 +2846,14 @@ class TravelToMonumentAct(CustomAction):
                             return True
                         if just_resumed:
                             break
-                        has_resume = False
-                        if tpl_resume is not None:
-                            roi_res = cur[405:510, 10:105]
-                            _, rv, _, _ = cv2.minMaxLoc(
-                                cv2.matchTemplate(roi_res, tpl_resume, cv2.TM_CCOEFF_NORMED)
-                            )
-                            has_resume = rv >= 0.68
-                        if resumed_times < 3 and has_resume:
+                        resume_pt = resume_journey_point(context, cur, tpl_resume)
+                        if resumed_times < 3 and resume_pt:
                             resumed_times += 1
                             just_resumed = True
                             print(
                                 f"[Travel] 检测到寻路中途暂停，点击左侧「继续旅程」接力 ({resumed_times})..."
                             )
-                            ctrl.post_click(55, 465).wait()
+                            ctrl.post_click(*resume_pt).wait()
                             still_cnt = 0
                             prev_frame = cur
                             if not self.hub.sleep(1.1):
@@ -2880,40 +2895,35 @@ class TravelToMonumentAct(CustomAction):
             if not is_clean_overworld_image(cur, self.hub.templates_dir):
                 return self._fail_travel(monument_name, "step_search_not_overworld", "补步搜索时离开大地图界面", cur)
             # 寻路被游戏暂停时地图点击会被吞掉（角色原地不动），先把「继续旅程」按掉
-            if tpl_resume is not None:
-                roi_res = cur[405:510, 10:105]
-                if roi_res.shape[0] >= tpl_resume.shape[0] and roi_res.shape[1] >= tpl_resume.shape[1]:
-                    _, rv, _, _ = cv2.minMaxLoc(
-                        cv2.matchTemplate(roi_res, tpl_resume, cv2.TM_CCOEFF_NORMED)
+            resume_pt = resume_journey_point(context, cur, tpl_resume)
+            if resume_pt:
+                # 死循环熔断：连按 2 次「继续旅程」画面几乎没变化 = 该落点不可达，立刻换兜底
+                if resume_prev is not None:
+                    diff = float(
+                        np.abs(cur.astype(np.int16) - resume_prev.astype(np.int16)).mean()
                     )
-                    if rv >= 0.68:
-                        # 死循环熔断：连按 2 次「继续旅程」画面几乎没变化 = 该落点不可达，立刻换兜底
-                        if resume_prev is not None:
-                            diff = float(
-                                np.abs(cur.astype(np.int16) - resume_prev.astype(np.int16)).mean()
-                            )
-                            resume_streak = resume_streak + 1 if diff < 0.8 else 1
-                        else:
-                            resume_streak = 1
-                        print(
-                            f"[Travel] 补步前检测到「继续旅程」(score={rv:.2f})，先接力寻路 "
-                            f"(连续第 {resume_streak} 次)..."
-                        )
-                        if resume_streak >= 2:
-                            return self._fail_travel(
-                                monument_name,
-                                "resume_loop_unreachable",
-                                f"连按 {resume_streak} 次「继续旅程」画面无位移，判定该图钉落点不可达",
-                                cur,
-                            )
-                        resume_prev = cur.copy()
-                        ctrl.post_click(55, 465).wait()
-                        if not self.hub.sleep(1.6):
-                            return False
-                        cur = ctrl.post_screencap().wait().get()
-                        if self._confirm_stationary_at_monument(context, ctrl, cur, monument_name):
-                            print(f"[Travel] 接力后已到达 {monument_name} 门前！")
-                            return True
+                    resume_streak = resume_streak + 1 if diff < 0.8 else 1
+                else:
+                    resume_streak = 1
+                print(
+                    f"[Travel] 补步前检测到「继续旅程」(位置={resume_pt})，先接力寻路 "
+                    f"(连续第 {resume_streak} 次)..."
+                )
+                if resume_streak >= 2:
+                    return self._fail_travel(
+                        monument_name,
+                        "resume_loop_unreachable",
+                        f"连按 {resume_streak} 次「继续旅程」画面无位移，判定该图钉落点不可达",
+                        cur,
+                    )
+                resume_prev = cur.copy()
+                ctrl.post_click(*resume_pt).wait()
+                if not self.hub.sleep(1.6):
+                    return False
+                cur = ctrl.post_screencap().wait().get()
+                if self._confirm_stationary_at_monument(context, ctrl, cur, monument_name):
+                    print(f"[Travel] 接力后已到达 {monument_name} 门前！")
+                    return True
             # ITEM-009：碑名浮窗可能出现在屏幕任何位置（抽屉跳转落点靠南时尤其），
             # 只扫左上 480×350 会漏读，于是误按「往南走」越走越远；改成全屏扫
             items = run_ocr_items(context, cur, roi=(0, 0, 720, 1280))
@@ -3344,20 +3354,9 @@ class RecordTimerAndLeaveAct(CustomAction):
             ensure_720p(ctrl.post_screencap().wait().get()),
         )
 
-        # 点击左上角「离开」按钮 (53, 148) 返回大地图（等待 1.5s 让大地图底部 HUD 圆钮淡入完毕）
-        ctrl.post_click(53, 148).wait()
-        if not self.hub.sleep(1.5):
-            return False
-
-        # 若弹出离开确认弹窗（如「离开」/「确定」/「继续」），自动确认返回大地图
-        img = ctrl.post_screencap().wait().get()
-        items = run_ocr_items(context, img, roi=(150, 450, 460, 500))
-        for t, b, _ in items:
-            if any(k in t for k in ("确定", "确认", "离开", "是")) and b[0] > 300:
-                ctrl.post_click(int(b[0] + b[2] / 2), int(b[1] + b[3] / 2)).wait()
-                time.sleep(1.0)
-                break
-        return True
+        return exit_monument_room_or_abort(
+            ctrl, self.hub, ocr_items=lambda im: run_ocr_items(context, im, roi=(0, 300, 720, 620))
+        )
 
 
 class EnterDailySlotAct(CustomAction):
@@ -3546,6 +3545,7 @@ class ExploreNormalFloorAct(CustomAction):
             max_wait=1.2,
             interval=0.15,
         )
+        self.hub.minimap_failures = 0 if found else self.hub.minimap_failures + 1
         return found, mm_img
 
     def _close_minimap(self, ctrl: Controller) -> np.ndarray:
@@ -3725,7 +3725,7 @@ class ExploreNormalFloorAct(CustomAction):
         )
         return self._relocalize_minimap(ctrl, context)
 
-    def _handle_stagnation(self, ctrl: Controller, img: np.ndarray) -> Optional[bool]:
+    def _handle_stagnation(self, ctrl: Controller, img: np.ndarray, context: Context) -> Optional[bool]:
         """长时间没有任何新格子被探索到：先重定位，连续两次仍无进展则按步数熔断安全处置。"""
         if self.hub.navigator.steps_since_new_cell < self.hub.max_stagnant_steps:
             return None
@@ -3735,7 +3735,7 @@ class ExploreNormalFloorAct(CustomAction):
                 f"（已原地徘徊 {self.hub.navigator.steps_since_new_cell} 步），转入步数熔断安全处置。"
             )
             self.hub.floor_step_overflow_handled = True
-            return self._handle_step_overflow(ctrl, img)
+            return self._handle_step_overflow(ctrl, img, context)
         self.hub.stagnant_relocalize_count += 1
         self.hub.relocalize_pending = True
         print(
@@ -3744,7 +3744,7 @@ class ExploreNormalFloorAct(CustomAction):
         )
         return None
 
-    def _handle_step_overflow(self, ctrl: Controller, img: np.ndarray) -> bool:
+    def _handle_step_overflow(self, ctrl: Controller, img: np.ndarray, context=None) -> bool:
         """单层总步数超上限：打印诊断 + 落盘截图，小地图终检后要么直走开启之门，要么安全放弃本层。"""
         nav = self.hub.navigator
         diag = (
@@ -3770,14 +3770,7 @@ class ExploreNormalFloorAct(CustomAction):
             f"(开图={check['opened']}, 残怪={check['has_remaining']}, clusters={check['clusters']})："
             "点左上「离开」退回大地图，交由主循环接管（杜绝 5 分钟原地空转）。"
         )
-        ctrl.post_click(53, 148).wait()
-        time.sleep(1.2)
-        after = ensure_720p(ctrl.post_screencap().wait().get())
-        if self._dismiss_leave_confirm(ctrl, after):
-            print("[Explore][Guard] 已确认离开本层纪念碑，返回大地图。")
-        nav.reset(0)
-        self.hub.nav_priority = None
-        return True
+        return self._abandon_room(context, ctrl)
 
     def _verify_minimap_clear(self, ctrl: Controller) -> dict[str, Any]:
         """打开整层小地图做绿边怪 0 残留校验。
@@ -3788,7 +3781,6 @@ class ExploreNormalFloorAct(CustomAction):
         print("[Minimap] 打开整层小地图执行绿边活动怪全清校验...")
         opened, mm_img = self._open_minimap(ctrl)
         if not opened:
-            self._close_minimap(ctrl)
             print("[Minimap] 校验失败：关闭 X 按钮未命中，无法确认小地图已打开，按「仍有残怪」保守处理。")
             return {"opened": False, "has_remaining": True, "green_pixels": 0, "clusters": 0}
         info = detect_minimap_green_monsters(mm_img)
@@ -3809,8 +3801,8 @@ class ExploreNormalFloorAct(CustomAction):
         hit = has_leave_confirm(img, self.hub.templates_dir)
         if not hit["found"]:
             return False
-        print(f"[Explore] 检测到「离开纪念碑」二次确认框 (score={hit['score']:.2f})，点击「确认」{LEAVE_CONFIRM_CLICK_POINT}...")
-        ctrl.post_click(*LEAVE_CONFIRM_CLICK_POINT).wait()
+        print(f"[Explore] 检测到「离开纪念碑」二次确认框 (score={hit['score']:.2f})，点击「确认」{hit['pos']}...")
+        ctrl.post_click(*hit["pos"]).wait()
         time.sleep(1.4)
         return True
 
@@ -3822,8 +3814,8 @@ class ExploreNormalFloorAct(CustomAction):
         nav = self.hub.navigator
 
         # 0. 已弹出的「离开纪念碑」二次确认框必须先确认掉，否则会卡在弹窗里空点
-        if self._dismiss_leave_confirm(ctrl, img):
-            return True
+        if has_leave_confirm(img, self.hub.templates_dir)["found"] or self.hub.minimap_failures >= 3:
+            return self._abandon_room(context, ctrl)
 
         # 1. 步数熔断（NAV-3）：单层步数超上限先诊断，再小地图终检决定过层还是放弃本层
         if nav.steps_taken >= self.hub.floor_step_warn and not self.hub.floor_step_warned:
@@ -3834,10 +3826,10 @@ class ExploreNormalFloorAct(CustomAction):
             )
         if nav.steps_taken >= self.hub.max_floor_steps and not self.hub.floor_step_overflow_handled:
             self.hub.floor_step_overflow_handled = True
-            return self._handle_step_overflow(ctrl, img)
+            return self._handle_step_overflow(ctrl, img, context)
 
         # 1.1 长时间原地徘徊：先重定位，连续无效则安全处置
-        stagnant = self._handle_stagnation(ctrl, img)
+        stagnant = self._handle_stagnation(ctrl, img, context)
         if stagnant is not None:
             return stagnant
 
@@ -3865,9 +3857,7 @@ class ExploreNormalFloorAct(CustomAction):
                 ),
             )
 
-            tag_loc_key = (0, nav.current_platform_id) if nav.has_platform_graph() and nav.current_platform_id is not None else nav.pos
-            tries_here = self.hub.ignored_far_tags_at_pos.get(tag_loc_key, 0)
-            if isinstance(tag_res, CustomRecognition.AnalyzeResult) and tag_res.box and tries_here < 2:
+            if isinstance(tag_res, CustomRecognition.AnalyzeResult) and tag_res.box:
                 bx, by, bw, bh = tag_res.box
                 mx, my = int(bx + bw / 2), int(by + bh / 2)
                 loc_str = f"石台 P{nav.current_platform_id}" if nav.has_platform_graph() else f"格子 {nav.pos}"
@@ -3877,7 +3867,6 @@ class ExploreNormalFloorAct(CustomAction):
                 ctrl.post_click(mx, my).wait()
                 in_combat, after = wait_for_combat_panel(context, ctrl, self.hub, max_wait=1.25)
                 if in_combat or not self._is_still_in_room(after):
-                    self.hub.ignored_far_tags_at_pos[tag_loc_key] = 0
                     self.hub.opens_without_progress = 0
                     # ITEM-3 提速4：进层开一次图后按内存石台队列连清，打完这一只不再重开小地图；
                     # 仅「0 残怪终检 / 目标石台无怪标签 / 幻影回弹」时才重新开图校准
@@ -3891,7 +3880,6 @@ class ExploreNormalFloorAct(CustomAction):
                     self.hub.prev_step_frame = None
                     self.hub.prev_step_dir = None
                     return True
-                self.hub.ignored_far_tags_at_pos[tag_loc_key] = tries_here + 1
                 misses = self.hub.note_tag_point_miss(mx, my)
                 print(
                     f"[Explore] 标签「{tag_res.detail.get('tag')}」点击后未进战，"
@@ -3968,7 +3956,6 @@ class ExploreNormalFloorAct(CustomAction):
                         "重置本层访问标记继续清剿！"
                     )
                     nav.reset_for_residual_sweep()
-                    self.hub.ignored_far_tags_at_pos.clear()
                     return True
 
         # 5. 已通过小地图 0 残留校验：查找当前石台「开启之门」，若不在当前石台则沿石台连通图 BFS 直奔开启之门
@@ -4009,7 +3996,7 @@ class ExploreNormalFloorAct(CustomAction):
             f"（阈值 {self.hub.max_opens_without_progress}，本层累计开图 {self.hub.minimap_opens_this_floor} 次），"
             f"执行脱困收尾..."
         )
-        items = run_ocr_items(context, img, roi=(80, 60, 580, 900))
+        items = run_ocr_items(context, img, roi=(80, 60, 580, 900)) if self.hub.navigator.minimap_verified_clear else []
         for t, b, _ in items:
             if "开启之门" in t:
                 gx, gy = int(b[0] + b[2] / 2), int(b[1] + b[3] / 2)
@@ -4026,23 +4013,16 @@ class ExploreNormalFloorAct(CustomAction):
         save_image_unicode(
             self.hub.project_root / "logs" / "smoke" / "live_escape_stuck_floor.png", img
         )
-        self.hub.state.mark_monument_failed(self.hub.state.round_state.get("current_monument"))
-        ctrl.post_click(53, 148).wait()
-        if not self.hub.sleep(0.9):
-            return False
-        confirm = has_leave_confirm(
-            ensure_720p(ctrl.post_screencap().wait().get()), self.hub.templates_dir
-        )
-        if confirm.get("found"):
-            ctrl.post_click(*LEAVE_CONFIRM_CLICK_POINT).wait()
-            if not self.hub.sleep(1.2):
-                return False
-        self.hub.forget_floor_context()
-        self.hub.platform_no_path_count = 0
-        self.hub.opens_without_progress = 0
-        self.hub.minimap_opens_this_floor = 0
-        self.hub.relocalize_pending = True
-        return True
+        return self._abandon_room(context, ctrl)
+
+    def _abandon_room(self, context, ctrl):
+        if exit_monument_room_or_abort(
+            ctrl, self.hub, ocr_items=(lambda im: run_ocr_items(context, im, roi=(0, 300, 720, 620))) if context else None
+        ):
+            self.hub.state.mark_monument_failed()
+            self.hub.navigator.reset(0)
+        # 本节点的 next 会重进探索，退塔后须结束本次任务，交回日常槽位循环。
+        return False
 
     def _is_still_in_room(self, image: np.ndarray) -> bool:
         """检查左上角是否仍存在纪念碑房间「离开」按钮。"""
@@ -4200,7 +4180,12 @@ class SelectAndOpenChestAct(CustomAction):
         # 防跳过保护：短轮询直到「砥砺前行」标题区连续两帧完全静止才选箱（绝不因提速误跳宝箱）
         img = self._wait_chest_ui_stable(ctrl)
 
+        # 识别节点通过后画面还会切换，必须在等待结束的同一帧重新判定。
+        if not self._chest_visible(context, img):
+            return True
         title_items = run_ocr_items(context, img, roi=(35, 460, 650, 125))
+        if texts_hint_room_settled([t for t, _, _ in title_items]):
+            return True
         choice = select_best_chest(title_items, self.hub.chest_priority)
         target_slot = choice["slot"]
         tx, ty = CHEST_CLICK_POINTS[target_slot]
@@ -4226,9 +4211,13 @@ class SelectAndOpenChestAct(CustomAction):
             cur_sel = detect_selected_chest_slot(chk)
             if cur_sel == target_slot:
                 break
+            if not self._chest_visible(context, chk):
+                return True
 
         # 点击右下角绿色按钮（「查看」/「继续」，中心约 500, 872）
         chk = ensure_720p(ctrl.post_screencap().wait().get())
+        if not self._chest_visible(context, chk):
+            return True
         btn_x, btn_y = 500, 872
         btn_items = run_ocr_items(context, chk, roi=(380, 815, 240, 120))
         for t, b, _ in btn_items:
@@ -4239,6 +4228,16 @@ class SelectAndOpenChestAct(CustomAction):
 
         ctrl.post_click(btn_x, btn_y).wait()
         time.sleep(0.9)
+        return True
+
+
+    def _chest_visible(self, context: Context, img: np.ndarray) -> bool:
+        if self.hub.should_stop():
+            return False
+        texts = [t for t, _, _ in run_ocr_items(context, img, roi=ROOM_COMPLETE_TITLE_ROI)]
+        if texts_hint_room_settled(texts) or not any("砥砺前行" in t for t in texts):
+            print("[Chest] 选箱页已切换，取消剩余点击，由主流程重新识别。")
+            return False
         return True
 
 
@@ -4454,8 +4453,7 @@ class LeaveCompletedMonumentAct(CustomAction):
         floor_num = self.hub.last_floor_num
         total_floors = self.hub.total_floors
         if parsed is not None:
-            floor_num = max(int(floor_num or 0), int(parsed[0]))
-            total_floors = int(parsed[1] or total_floors or 0)
+            floor_num, total_floors = parsed
         if self.hub.last_floor_num > 0:
             elapsed = max(0.0, time.time() - self.hub.floor_enter_ts)
             print(

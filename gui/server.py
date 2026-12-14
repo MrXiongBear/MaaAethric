@@ -35,7 +35,7 @@ BASE_DIR = GUI_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.1.5"
 STATIC_DIR = GUI_DIR / "static"
 STATE_DIR = BASE_DIR / "state"
 LOGS_DIR = BASE_DIR / "logs"
@@ -671,6 +671,7 @@ def unload_hint_age() -> Optional[float]:
 
 
 def collect_monuments() -> dict[str, Any]:
+    from custom.state_manager import remaining_seconds
     timers = read_json(STATE_DIR / "monument_timers.json", {})
     rnd = read_json(STATE_DIR / "round_state.json", {})
     cat = mode_catalog()
@@ -699,7 +700,7 @@ def collect_monuments() -> dict[str, Any]:
     for name in names:
         info = (timers.get("monuments") or {}).get(name) or {}
         opened_at = float(info.get("opened_at") or 0.0)
-        remaining = max(0.0, (opened_at + cooldown) - now) if opened_at > 0 else 0.0
+        remaining = remaining_seconds(info, cooldown, now)
         if name == current:
             status = "running"
         elif name in completed:
@@ -716,8 +717,8 @@ def collect_monuments() -> dict[str, Any]:
                 "short": name.replace("纪念碑", ""),
                 "status": status,
                 "remaining": round(remaining, 1),
-                "cooldown_seconds": cooldown,
-                "opened_iso": info.get("opened_iso") or "",
+                "cooldown_seconds": max(cooldown, float(info.get("synced_remaining") or 0)),
+                "opened_iso": (info.get("opened_iso") or "") if 0 < opened_at <= now else "",
                 "path": path_map.get(name) or "",
                 "session_clears": int(session_counts.get(name, 0) or 0),
                 "total_clears": int(total_counts.get(name, 0) or 0),

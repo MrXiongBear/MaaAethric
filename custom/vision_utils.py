@@ -75,9 +75,8 @@ MINIMAP_CLOSE_MIN_SCORE = 0.75
 
 # 「离开纪念碑」二次确认框的绿色「确认」按钮模板（实机标定，非该弹窗命中 ≤0.32）
 LEAVE_CONFIRM_TEMPLATE = "leave_confirm_yes.png"
-LEAVE_CONFIRM_ROI: tuple[int, int, int, int] = (380, 690, 240, 100)
+LEAVE_CONFIRM_ROI: tuple[int, int, int, int] = (380, 640, 240, 160)
 LEAVE_CONFIRM_MIN_SCORE = 0.70
-LEAVE_CONFIRM_CLICK_POINT = (500, 735)
 
 # 房间内位移校验阈值（实机标定：真实跨格 mask_ratio≈0.53~0.74 / 撞墙静止≈0.014~0.029）
 SHIFT_MIN_RATIO = 0.10
@@ -100,13 +99,7 @@ def ensure_720p(image: np.ndarray) -> np.ndarray:
 
 def save_image_unicode(path: Path | str, image: np.ndarray) -> bool:
     """兼容 Windows 中文/Unicode 路径的 PNG 无损落盘工具。"""
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    ok, buf = cv2.imencode(".png", image)
-    if not ok:
-        return False
-    buf.tofile(str(p))
-    return True
+    return imwrite_utf8(path, image)
 
 
 def count_left_summon_bars(image: np.ndarray) -> dict[str, Any]:

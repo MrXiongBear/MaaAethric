@@ -1,5 +1,5 @@
 @echo off
-rem MaAethric v1.1.4 launcher: prefer bundled runtime, then local .venv, then system python.
+rem MaaAethric v1.1.5 launcher: prefer bundled runtime, then local .venv, then system python.
 setlocal
 cd /d "%~dp0"
 set "PYTHONUTF8=1"

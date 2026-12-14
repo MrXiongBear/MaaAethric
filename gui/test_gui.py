@@ -168,6 +168,25 @@ def launch_server(
 
 
 def run_gui_selftest() -> int:
+    # 测试会创建 STOP.txt 和写配置，必须与正在挂机的目录隔离。
+    import shutil
+    global BASE_DIR
+    source = BASE_DIR
+    with tempfile.TemporaryDirectory(prefix="maa-gui-") as td:
+        root = Path(td)
+        for folder in ("gui", "custom", "config"):
+            shutil.copytree(source / folder, root / folder,
+                            ignore=shutil.ignore_patterns("__pycache__", "user.json"))
+        for name in ("config.json", "main.py"):
+            shutil.copy2(source / name, root / name)
+        try:
+            BASE_DIR = root
+            return _run_isolated_gui_selftest()
+        finally:
+            BASE_DIR = source
+
+
+def _run_isolated_gui_selftest() -> int:
     from gui.server import APP_VERSION  # noqa: PLC0415
 
     print("\n================ GUI 薄壳自检 ================")

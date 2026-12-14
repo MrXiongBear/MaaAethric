@@ -58,6 +58,13 @@ def save_json_utf8_nobom(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def remaining_seconds(info: dict[str, Any], cooldown: int, now: float) -> float:
+    """界面和主循环共用到期时间，兼容旧版只存开启时间的计时器。"""
+    opened = float(info.get("opened_at") or 0)
+    until = float(info.get("cooldown_until") or (opened + cooldown if opened else 0))
+    return max(0.0, until - now)
+
+
 class StateManager:
     """纪念碑独立冷却计时器与轮次四路状态管理器。"""
 
@@ -67,6 +74,7 @@ class StateManager:
         cooldown_seconds: int = 3600,
         monument_order: Optional[list[str]] = None,
         four_paths: Optional[list[str]] = None,
+        expected_floors: int = 12,
     ) -> None:
         self.project_root = Path(project_root)
         self.state_dir = self.project_root / "state"
@@ -74,6 +82,7 @@ class StateManager:
         self.round_path = self.state_dir / "round_state.json"
 
         self.cooldown_seconds = int(cooldown_seconds)
+        self.expected_floors = expected_floors
         self.monument_order = list(monument_order or DEFAULT_MONUMENTS)
         self.four_paths = list(four_paths or DEFAULT_PATHS)
 
@@ -109,7 +118,7 @@ class StateManager:
             "updated_at": "",
         }
 
-    def begin_session(self) -> None:
+    def begin_session(self, resume_active: bool = False, lifetime_s: int = 7200) -> None:
         """新一次挂机会话开场：本次轮次从第 1 轮重新计数、本次通关次数清零。
 
         冷却计时器（monument_timers.json）绝不动：重启后仍要按服务器真实冷却安排跑图。
@@ -121,6 +130,16 @@ class StateManager:
         new_state["round_id"] = int(prev.get("round_id", 0) or 0) + 1
         new_state["session_round"] = 1
         new_state["total_clear_counts"] = totals
+        # 仅当启动截图确认在塔内，且上次攻略的碑仍有效，才沿用归属和选路。
+        name = prev.get("current_monument")
+        if (resume_active and prev.get("phase") == "clearing" and name in self.monument_order
+                and name in prev.get("opened_monuments", []) and not self.is_monument_done_or_skipped(name)):
+            opened = float(self.timers["monuments"][name].get("opened_at") or 0)
+            if 0 <= time.time() - opened < lifetime_s:
+                for key in ("current_monument", "opened_monuments", "used_paths", "monument_path_map"):
+                    new_state[key] = prev[key]
+                new_state["phase"] = "clearing"
+                print(f"[State] 塔内续打，沿用有效进度：{name}")
         self.round_state = new_state
         self.save_round_state()
         print(
@@ -181,30 +200,20 @@ class StateManager:
         """获取指定纪念碑剩余冷却秒数（<=0 表示冷却已就绪）。"""
         cur = float(now if now is not None else time.time())
         info = self.timers.get("monuments", {}).get(monument_name, {})
-        opened_at = float(info.get("opened_at", 0.0) or 0.0)
-        if opened_at <= 0.0:
-            return 0.0
-        rem = (opened_at + self.cooldown_seconds) - cur
-        return max(0.0, rem)
+        return remaining_seconds(info, self.cooldown_seconds, cur)
 
     def sync_remaining_from_game(self, monument_name: str, remaining_seconds: float) -> float:
-        """按游戏内抽屉显示的剩余冷却回写本地开启时间戳，修正本地与服务器的冷却漂移。
-
-        场景：本地计时器被手工清空/丢失后，游戏里其实还在冷却；只靠本地状态会让
-        Phase 1 反复去点进不去的碑、Phase 7 误判「首发已到期」而空转刷屏。
-        返回写入后的 opened_at（<=0 表示本次未改动）。
-        """
+        """返回抽屉同步的到期时间。长冷却不能倒推出未来的开启时间，影响日常槽位排序。"""
         remaining = max(0.0, float(remaining_seconds))
         if remaining <= 0.0:
             return 0.0
-        opened_at = time.time() - (self.cooldown_seconds - remaining)
-        iso = datetime.fromtimestamp(opened_at).isoformat(timespec="seconds")
-        self.timers.setdefault("monuments", {})[monument_name] = {
-            "opened_at": opened_at,
-            "opened_iso": iso,
-        }
+        now = time.time()
+        info = self.timers["monuments"].setdefault(monument_name, {})
+        if float(info.get("opened_at") or 0) > now:
+            info.update(opened_at=0.0, opened_iso="")
+        info.update(cooldown_until=now + remaining, synced_remaining=remaining)
         self.save_timers()
-        return opened_at
+        return info["cooldown_until"]
 
     def get_all_cooldowns(self, now: Optional[float] = None) -> dict[str, float]:
         """获取全部 4 座纪念碑各自的剩余冷却秒数。"""
@@ -280,15 +289,16 @@ class StateManager:
         name = monument_name or self.round_state.get("current_monument")
         if not name:
             return False
-        if total_floors > 0 and floor_num > 0 and floor_num < total_floors:
+        if floor_num <= 0 or floor_num != total_floors or total_floors != self.expected_floors:
             print(
                 f"[State] 拒绝把 {name} 标记为已通关：当前只到 {floor_num}/{total_floors} 层，"
                 "未打完最后一层。"
             )
             return False
         comp: list[str] = self.round_state.setdefault("completed_monuments", [])
-        if name not in comp:
-            comp.append(name)
+        if name in comp or name in self.round_state.get("failed_monuments", []):
+            return False
+        comp.append(name)
         session = self.round_state.setdefault("session_clear_counts", {})
         session[name] = int(session.get(name, 0)) + 1
         totals = self.round_state.setdefault("total_clear_counts", {})
