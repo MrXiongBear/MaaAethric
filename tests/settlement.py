@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from custom.combat import DefeatScreenReco, VictoryScreenReco
-from custom.engine import build_maa_engine, GracefulStopRequested, run_task_interruptible
+from custom.engine import build_maa_engine, GracefulStopRequested, run_task_interruptible, ocr_screen_items
 from custom.mock_controller import MockScreenshotController
 from custom.modals import button_point, chest_layout
 from custom.rules import DEFEAT_WORDS
@@ -18,6 +18,25 @@ def run_settlement(config):
     world = imread_utf8(sample_path("屏幕截图 2026-12-10 121550.png"))
     mock = MockScreenshotController(image)
     _, _, tasker, hub = build_maa_engine(config, controller=mock)
+    daily = imread_utf8(sample_path("daily_reward_1215.png"))
+    daily_items = ocr_screen_items(tasker, hub, daily)
+    claimed = classify_screen_state(daily, daily_items, hub.templates_dir)
+    assert claimed["screen"] == "daily_reward" and abs(claimed["close_pt"][1] - 1181) < 20
+    missing = [item for item in daily_items if "继续" not in item[0]]
+    assert classify_screen_state(daily, missing, hub.templates_dir)["screen"] == "unknown"
+    with patch("custom.combat.run_ocr_items", return_value=daily_items):
+        assert VictoryScreenReco().analyze(None, SimpleNamespace(image=daily)) is None
+    print("[PASS] 每日奖励与战斗结算分离，缺少继续按钮时不点击")
+    for sample in ("victory_return_1215.png", "victory_return11_1215.png"):
+        hub.floor.relocalize_pending = False
+        room = imread_utf8(sample_path(sample))
+        mock.set_image_sequence([imread_utf8(sample_path("sample_victory_low.png")), room])
+        assert tasker.post_task("HandleCombatVictory", {"HandleCombatVictory": {
+            "next": [], "timeout": 1800,
+        }}).wait().succeeded
+        assert not mock.events and not hub.session.fatal_reason and hub.floor.relocalize_pending
+    print("[PASS] 第 7、11 层胜利页自动消失，不点击房间、不停机")
+    mock.set_image(image)
     # 首帧已命中或超时，无需再从控制器取图。
     assert wait_until(None, hub, lambda im: True, first_frame=image)[0]
     assert not wait_until(None, hub, lambda im: False, max_wait=0, first_frame=image)[0]

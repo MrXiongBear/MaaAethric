@@ -1,6 +1,6 @@
-# MaaAethric v1.1.6 ·《Hero of Aethric》活动纪念碑全自动挂机脚本 (MaaFramework)
+# MaaAethric v1.2.0 ·《Hero of Aethric》活动纪念碑全自动挂机脚本 (MaaFramework)
 
-> **v1.1.6（2026-12-14）** 主控台高亮当前纪念碑，按行显示冷却时间和通关次数。运行日志可以切换精简和全部两种视图。
+> **v1.2.0（2026-12-15）** 战败后确认返回大地图再跳过当前碑。遇到无法识别的结算页会停机，现场图保存在 `logs/smoke/unknown_modal.png`。
 
 > **v1.1.5（2026-12-14）** 修正领完宝箱后重复选箱、同一石台误点后漏打镇守者、退塔确认和继续旅程按钮偏移。离线自检使用独立状态和失败截图。只想实机验证一轮时可用 `start.cmd --one-round`，冷却结束切到第 2 轮时会自动停止。
 
@@ -20,7 +20,7 @@
 
 ### 绿色便携版（免装 Python）
 
-发布包在 `dist\MaaAethric_v1.1.6_win64.zip`，完整解压后双击 `MaaAethric.vbs` 打开桌面客户端。包内自带精简 Python 3.12 运行时与 OCR 模型。
+发布包在 `dist\MaaAethric_v1.2.0_win64.zip`，完整解压后双击 `MaaAethric.vbs` 打开桌面客户端。包内自带精简 Python 3.12 运行时与 OCR 模型。
 
 ```bat
 :: 解压后目录里直接跑（不需要装 Python / 不需要 pip install）
@@ -29,7 +29,7 @@ start.cmd --test-all      :: 15 组离线单测（含 GUI 薄壳 69 项）
 start.cmd --list-modes    :: 看有哪些玩法模式
 ```
 
-### 桌面客户端（v1.1.6）
+### 桌面客户端（v1.2.0）
 
 双击根目录的 **`MaaAethric.vbs`**：
 

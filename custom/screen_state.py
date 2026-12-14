@@ -9,8 +9,8 @@ from maa.controller import Controller
 from maa.custom_recognition import CustomRecognition
 from pathlib import Path
 from typing import Any, Callable, Optional
-from custom.rules import EVENT_MONUMENT_FLOORS, VICTORY_WORDS, ROOM_WORD, LEAVE_YES_ROI
-from custom.modals import defeat_text, compact
+from custom.rules import DAILY_REWARD_TITLE, EVENT_MONUMENT_FLOORS, VICTORY_WORDS, ROOM_WORD, LEAVE_YES_ROI
+from custom.modals import button_point, defeat_text, compact
 from custom.runtime import RuntimeHub, parse_json_param, run_ocr_items
 from custom.vision_utils import (
     ensure_720p,
@@ -440,6 +440,12 @@ def classify_screen_state(
         return {"screen": "combat", "sub_state": "defeat", "floor": None, "texts": texts}
     if ROOM_WORD in compact(joined):
         return {"screen": "monument_room", "sub_state": "room_complete", "floor": None, "texts": texts}
+    if DAILY_REWARD_TITLE in compact(joined):
+        pt = button_point("continue", ocr_items, img, None)
+        if pt and "获得战利品" in compact(joined) and not any(k in joined for k in ("购买", "支付", "确认")):
+            return {"screen": "daily_reward", "sub_state": "claimed", "floor": None,
+                    "texts": texts, "close_pt": pt}
+        return {"screen": "unknown", "sub_state": "daily_reward", "floor": None, "texts": texts}
     bottom_combat_hits = sum(
         1
         for t, b, _ in ocr_items

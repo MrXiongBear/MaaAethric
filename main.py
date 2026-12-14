@@ -140,6 +140,8 @@ def run_clear_once_controlled(config: dict[str, Any], target_monument: str) -> i
     _, ctrl, tasker, hub = build_maa_engine(config, controller=None)
     t_start = time.time()
     img, info = inspect_live_screen(tasker, ctrl, hub)
+    hub.state.begin_session(resume_active=info["screen"] in ("combat", "monument_room"),
+                            lifetime_s=hub.monument_lifetime_s)
     print(f"[Startup Detector] 当前画面自检: screen={info['screen']}, sub_state={info['sub_state']}, floor={info['floor']}")
 
     if info["screen"] not in ("combat", "monument_room"):
@@ -157,7 +159,9 @@ def run_clear_once_controlled(config: dict[str, Any], target_monument: str) -> i
                 _, slot_info = inspect_live_screen(tasker, ctrl, hub)
                 ok_slot = slot_info["screen"] in ("combat", "monument_room")
             if not ok_slot:
-                recover_to_clean_overworld(tasker, ctrl, hub)
+                if recover_to_clean_overworld(tasker, ctrl, hub) != "overworld":
+                    print("[ClearOnce] 未能确认干净大地图，取消开碑。")
+                    return 1
                 hub.session.target_monument_to_open = target_monument
                 print(f"[ClearOnce] 日常活动无待续槽位，直接开启并进入 {target_monument} 连续攻略 1~12 层...")
                 enter_override = {
@@ -173,6 +177,7 @@ def run_clear_once_controlled(config: dict[str, Any], target_monument: str) -> i
                 hub.state.record_monument_opened(target_monument)
                 hub.state.set_current_monument(target_monument)
 
+    hub.state.set_phase("clearing")
     # 2. 循环驱动 ClearActiveMonument 直至点击「离开纪念碑」回到大地图（总挂钟保护 35 分钟）
     # 实机 1~12 层约 19~21 分钟（008 实测 94s/层），留足余量避免正常一轮被熔断误判为失败
     max_wall_sec = 35 * 60
@@ -183,6 +188,11 @@ def run_clear_once_controlled(config: dict[str, Any], target_monument: str) -> i
         check_stop_signal(hub, tasker)
         cur_img, cur_info = inspect_live_screen(tasker, ctrl, hub)
         if cur_info["screen"] in ("combat", "monument_room"):
+            floor = cur_info.get("floor") or (0, 0)
+            if is_wrong_monument_mode(floor[1], hub.expected_floors):
+                print(f"[ClearOnce] 总层数 {floor[1]} 与当前模式不符，退塔并停止。")
+                exit_monument_room_or_abort(ctrl, hub, ocr_items=lambda im: ocr_screen_items(tasker, hub, im))
+                return 1
             entered_level = True
             overworld_rounds = 0
         # 必须先真正进过关卡，才允许把「回到大地图」当成通关，防止没进去就宣告通关
@@ -725,6 +735,8 @@ def main() -> int:
         print(f"\n[Exit] 无人值守主循环结束：{exit_reason}。状态已安全保存至 state/ 目录。")
     except (KeyboardInterrupt, GracefulStopRequested) as exc:
         print(f"\n[Exit] 脚本已优雅停机 ({exc})，状态已安全保存至 state/ 目录。")
+        if args.clear_once:
+            return 1
     return 0
 
 

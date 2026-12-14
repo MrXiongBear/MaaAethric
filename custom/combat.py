@@ -11,7 +11,7 @@ from maa.custom_recognition import CustomRecognition
 from typing import Optional
 from custom.modals import button_point, compact, defeat_text, unknown_modal
 from custom.rules import (BUTTONS, RESULT_ROI, DEFEAT_WORDS, VICTORY_WORDS,
-                          ROOM_WORD, COMPLETE_WORD, PRESS_TO_FIGHT_MAX_NOT_READY)
+                          DAILY_REWARD_TITLE, ROOM_WORD, COMPLETE_WORD, PRESS_TO_FIGHT_MAX_NOT_READY)
 from custom.runtime import RuntimeHub, ctrl_long_press, parse_json_param, run_ocr_items, wait_until
 from custom.screen_state import (
     exit_monument_room, has_leave_room_button,
@@ -21,6 +21,7 @@ from custom.screen_state import (
 )
 from custom.vision_utils import (
     count_left_summon_bars,
+    detect_dpad_passable,
     imwrite_utf8,
     ensure_720p,
     imread_utf8,
@@ -279,7 +280,7 @@ class VictoryScreenReco(ResultReco):
     def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg):
         items = self.result_items(context, argv.image)
         joined = compact("".join(t for t, _, _ in items))
-        if defeat_text(joined) or ROOM_WORD in joined or COMPLETE_WORD in joined:
+        if defeat_text(joined) or any(k in joined for k in (ROOM_WORD, COMPLETE_WORD, DAILY_REWARD_TITLE)):
             return None
         has_loot_header = "获得战利品" in joined
         has_vic_title = any(k in joined for k in self.VICTORY_KEYWORDS)
@@ -557,17 +558,41 @@ class CombatVictoryContinueAct(CustomAction):
         self.hub.reset_battle_state()
         img = ensure_720p(ctrl.post_screencap().wait().get())
 
-        items = run_ocr_items(context, img, roi=BUTTONS["continue"][1])
-        pt = button_point("continue", items, img, self.hub.templates_dir)
-        if not pt:
-            return unknown_modal(self.hub, img, lambda frame: run_ocr_items(context, frame), "胜利页未找到继续")
-        cx, cy = pt
+        # 胜利页可能在识别和动作之间自行消失。只对同一帧确认过的按钮执行点击。
+        pt = None
 
-        print(f"[Combat] 战斗胜利！点击绿色「继续」({cx}, {cy})。")
+        def resolved(frame):
+            nonlocal pt
+            title = compact("".join(t for t, _, _ in self.hub.result_text(context, frame)))
+            if defeat_text(title) or ROOM_WORD in title or COMPLETE_WORD in title:
+                return True
+            # 只撤销过期点击，不据此判层或记通关。11 常被识成 H，判层留给楼层护栏。
+            if has_leave_room_button(frame, self.hub.templates_dir) and any(
+                detect_dpad_passable(frame, self.hub.templates_dir).values()
+            ):
+                return True
+            if DAILY_REWARD_TITLE in title or not any(
+                word in title for word in (*VICTORY_WORDS, "获得战利品")
+            ):
+                return False
+            items = run_ocr_items(context, frame, roi=BUTTONS["continue"][1])
+            pt = button_point("continue", items, frame, self.hub.templates_dir)
+            return pt is not None
+
+        found, img = wait_until(ctrl, self.hub, resolved, max_wait=1.6, interval=0.12, first_frame=img)
+        if self.hub.should_stop():
+            return False
+        if not found:
+            return unknown_modal(self.hub, img, lambda frame: run_ocr_items(context, frame), "胜利页未找到继续")
         self.hub.floor.relocalize_pending = True
         self.hub.floor.navigator.recent_step_frames.clear()
         self.hub.floor.prev_step_frame = None
         self.hub.floor.prev_step_dir = None
+        if pt is None:
+            print("[Combat] 胜利页已切换，取消点击，重新识别当前房间或结算页。")
+            return True
+        cx, cy = pt
+        print(f"[Combat] 战斗胜利！点击绿色「继续」({cx}, {cy})。")
         ctrl.post_click(cx, cy).wait()
         # 短轮询等战利品页关闭回到房间，替代固定 0.95s 死等
         def dismissed(frame):

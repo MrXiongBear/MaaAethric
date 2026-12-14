@@ -221,6 +221,9 @@ def recover_to_clean_overworld(tasker: Tasker, ctrl: Any, hub: RuntimeHub, max_t
             )
             return "in_level"
 
+        if scr == "unknown" and info["sub_state"] == "daily_reward":
+            interruptible_sleep(1.2, hub, tasker)
+            continue
         close_pt = info.get("close_pt") or find_close_x_button(img, hub.templates_dir)
         if scr == "world_map" and close_pt is None:
             close_pt = (359, 1195)
@@ -228,7 +231,7 @@ def recover_to_clean_overworld(tasker: Tasker, ctrl: Any, hub: RuntimeHub, max_t
         if close_pt is not None:
             print(
                 f"[ScreenGuard] 检测到二级界面 ({scr}:{info['sub_state']})，"
-                f"点击底部关闭 X {close_pt} (尝试 {attempt}/{max_tries})..."
+                f"点击{'继续' if scr == 'daily_reward' else '关闭'} {close_pt} (尝试 {attempt}/{max_tries})..."
             )
             ctrl.post_click(int(close_pt[0]), int(close_pt[1])).wait()
             # 等待 1.25s 让世界地图/弹窗彻底收起且大地图底部 HUD 圆钮淡入完毕

@@ -22,6 +22,7 @@ FLOOR_HEADER_ROI = (10, 15, 700, 215)
 DEFEAT_WORDS = ("战败", "被击败", "你倒下了", "阵亡", "败北", "落败", "你输掉了本次战斗")
 VICTORY_WORDS = ("胜利", "击倒", "已获", "苦难", "等级提升")
 ROOM_WORD = "房间攻略完成"
+DAILY_REWARD_TITLE = "每日奖励"
 COMPLETE_WORD = "纪念碑攻略完成"
 CARD_TITLE_ROI = (85, 395, 615, 725)
 CARD_ENTER_ROI = (85, 690, 620, 545)
