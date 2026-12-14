@@ -7,6 +7,7 @@ from custom.engine import build_maa_engine, GracefulStopRequested, run_task_inte
 from custom.mock_controller import MockScreenshotController
 from custom.modals import button_point, chest_layout
 from custom.rules import DEFEAT_WORDS
+from custom.runtime import wait_until
 from custom.screen_state import classify_screen_state
 from custom.vision_utils import imread_utf8
 from tests.support import sample_path
@@ -17,6 +18,20 @@ def run_settlement(config):
     world = imread_utf8(sample_path("屏幕截图 2026-12-10 121550.png"))
     mock = MockScreenshotController(image)
     _, _, tasker, hub = build_maa_engine(config, controller=mock)
+    # 首帧已命中或超时，无需再从控制器取图。
+    assert wait_until(None, hub, lambda im: True, first_frame=image)[0]
+    assert not wait_until(None, hub, lambda im: False, max_wait=0, first_frame=image)[0]
+    with patch("custom.runtime.run_ocr_items", return_value=[]) as read:
+        changed = image.copy()
+        hub.result_text(None, image)
+        hub.result_text(None, changed)
+        assert read.call_count == 1
+        changed[200, 100, 0] ^= 1
+        hub.result_text(None, changed)
+        assert read.call_count == 2
+        hub.begin_monument()
+        hub.result_text(None, changed)
+        assert read.call_count == 3
     name = hub.monument_order[0]
     hub.state.set_current_monument(name)
     hub.sync_floor(11)

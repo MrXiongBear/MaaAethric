@@ -16,7 +16,7 @@ PRESS_TO_FIGHT_MAX_NOT_READY: int = 3
 PRESS_TO_FIGHT_SUPPRESS_SEC: float = 8.0
 
 # 均为 720×1280 基准图中的搜索区域 (x, y, w, h)，不直接作为点击点。
-RESULT_ROI = (55, 60, 610, 660)
+RESULT_ROI = (55, 60, 610, 705)
 ROOM_TITLE_ROI = (85, 130, 550, 635)
 FLOOR_HEADER_ROI = (10, 15, 700, 215)
 DEFEAT_WORDS = ("战败", "被击败", "你倒下了", "阵亡", "败北", "落败", "你输掉了本次战斗")

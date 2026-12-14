@@ -25,15 +25,24 @@ def floors(path):
 
 def actions(paths, pid):
     starts = {}
+    idle = {}
     totals = defaultdict(list)
     for path in paths:
         with (gzip.open if path.suffix == ".gz" else open)(path, "rb") as f:
             for line in f:
-                if b"[msg=Node.Action." not in line or pid not in line or b"[details=" not in line:
+                finished = b"[msg=Node.PipelineNode.Succeeded]" in line and b"ClearActiveMonument" in line
+                if (not finished and b"[msg=Node.Action." not in line) or pid not in line or b"[details=" not in line:
                     continue
                 data = json.loads(line.split(b"[details=", 1)[1].rstrip()[:-1])
-                key = data["action_id"]
                 ts = datetime.fromisoformat(line[1:24].decode())
+                if finished:
+                    key = data["action_details"]["action_id"]
+                    if key in idle:
+                        totals["ClearActiveMonument.post_delay"].append((ts - idle.pop(key)).total_seconds())
+                    continue
+                key = data["action_id"]
+                if data["name"] == "ClearActiveMonument" and b"Node.Action.Succeeded" in line:
+                    idle[key] = ts
                 if b"Node.Action.Starting" in line:
                     starts[key] = ts
                 elif key in starts:

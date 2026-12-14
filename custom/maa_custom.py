@@ -146,8 +146,8 @@ from custom.screen_state import (
 def register_all_custom_components(resource: Resource, hub: RuntimeHub) -> None:
     """将全部自定义识别器与自定义动作注册至 MaaFramework Resource。"""
     recognitions: dict[str, CustomRecognition] = {
-        "MonumentTitleReco": ResultTitleReco(COMPLETE_WORD),
-        "RoomTitleReco": ResultTitleReco(ROOM_WORD),
+        "MonumentTitleReco": ResultTitleReco(hub, COMPLETE_WORD),
+        "RoomTitleReco": ResultTitleReco(hub, ROOM_WORD),
         "SummonCountReco": SummonCountReco(hub),
         "ChestPriorityReco": ChestPriorityReco(hub),
         "MinimapMonsterReco": MinimapMonsterReco(hub),
@@ -155,8 +155,8 @@ def register_all_custom_components(resource: Resource, hub: RuntimeHub) -> None:
         "PressToFightReco": PressToFightReco(hub),
         "DpadPassableReco": DpadPassableReco(hub),
         "MonsterTagReco": MonsterTagReco(hub),
-        "DefeatScreenReco": DefeatScreenReco(),
-        "VictoryScreenReco": VictoryScreenReco(),
+        "DefeatScreenReco": DefeatScreenReco(hub),
+        "VictoryScreenReco": VictoryScreenReco(hub),
         "DailyBadgeOnOverworldReco": DailyBadgeOnOverworldReco(hub),
     }
     actions: dict[str, CustomAction] = {

@@ -22,7 +22,7 @@ from custom.runtime import (
     wait_scene_steady,
     wait_until,
 )
-from custom.screen_state import exit_monument_room_or_abort
+from custom.screen_state import exit_monument_room_or_abort, find_press_to_fight_button, is_clean_overworld_image
 from custom.vision_utils import (
     CHEST_CLICK_POINTS,
     DPAD_CLICK_POINTS,
@@ -93,12 +93,13 @@ def find_bottom_continue_point(
 class ResultTitleReco(CustomRecognition):
     """房间结算和纪念碑通关只认各自的完整标题。"""
 
-    def __init__(self, title):
+    def __init__(self, hub, title):
         super().__init__()
+        self.hub = hub
         self.title = title
 
     def analyze(self, context, argv):
-        items = run_ocr_items(context, argv.image, roi=ROOM_TITLE_ROI)
+        items = self.hub.result_text(context, argv.image)
         if defeat_text("".join(t for t, _, _ in items)):
             return None
         for text, box, _ in items:
@@ -405,7 +406,7 @@ class ExploreNormalFloorAct(CustomAction):
             self.hub,
             lambda im: is_minimap_open(im, self.hub.templates_dir)["found"],
             max_wait=1.2,
-            interval=0.15,
+            interval=0.09,
         )
         self.hub.floor.minimap_failures = 0 if found else self.hub.floor.minimap_failures + 1
         return found, mm_img
@@ -418,7 +419,7 @@ class ExploreNormalFloorAct(CustomAction):
             self.hub,
             lambda im: not is_minimap_open(im, self.hub.templates_dir)["found"],
             max_wait=1.0,
-            interval=0.15,
+            interval=0.09,
         )
         return img
 
@@ -477,12 +478,10 @@ class ExploreNormalFloorAct(CustomAction):
         after_img = self._close_minimap(ctrl)
         # 关图后 HUD 还在淡入，四条方向键可能同时被判暗灰（实测会把所有方向都判成不可走 →
         # next_platform_move 返回 None → 又去开图，形成「开图↔关图」死循环）。这里等到至少一个方向亮白再交回寻路。
-        for _ in range(6):
-            if any(detect_dpad_passable(after_img, self.hub.templates_dir).values()):
-                break
-            if not self.hub.sleep(0.15):
-                break
-            after_img = ctrl.post_screencap().wait().get()
+        _, after_img = wait_until(
+            ctrl, self.hub, lambda im: any(detect_dpad_passable(im, self.hub.templates_dir).values()),
+            first_frame=after_img, max_wait=0.90, interval=0.09,
+        )
 
         # 当前画面是否还有怪标签（关图后的实时帧）：用于「0 怪 vs 队列非空」的仲裁
         room_has_monster_tag = False
@@ -1070,24 +1069,26 @@ class SelectAndOpenChestAct(CustomAction):
         # 点选目标宝箱并确认高亮选中框已切换到 target_slot
         for _ in range(2):
             ctrl.post_click(tx, ty).wait()
-            time.sleep(0.45)
-            chk = ensure_720p(ctrl.post_screencap().wait().get())
-            cur_sel = detect_selected_chest_slot(chk)
-            if cur_sel == target_slot:
+            selected, chk = wait_until(
+                ctrl, self.hub, lambda im: detect_selected_chest_slot(im) == target_slot,
+                max_wait=0.48, interval=0.09,
+            )
+            if selected:
                 break
             if not self._chest_visible(context, chk):
                 return True
 
         # 只在同一帧仍能确认处于选箱页时，允许定位绿色按钮。
-        chk = ensure_720p(ctrl.post_screencap().wait().get())
-        if not self._chest_visible(context, chk):
+        if self.hub.should_stop() or not self._chest_visible(context, chk):
             return True
         btn_items = run_ocr_items(context, chk, roi=BUTTONS["chest"][1])
         pt = button_point("chest", btn_items, chk, self.hub.templates_dir)
         if not pt:
             return unknown_modal(self.hub, chk, lambda im: run_ocr_items(context, im), "选箱确认按钮缺失")
         ctrl.post_click(*pt).wait()
-        time.sleep(0.9)
+        wait_until(ctrl, self.hub, lambda im: texts_hint_room_settled(
+            [t for t, _, _ in self.hub.result_text(context, im)]
+        ), max_wait=0.9)
         return True
 
 
@@ -1141,15 +1142,13 @@ class BossFloorStepAct(CustomAction):
         img = ensure_720p(ctrl.post_screencap().wait().get())
 
         # 1. 若已在头目确认页（存在「长按进入战斗」），直接执行长按
-        confirm_items = run_ocr_items(context, img, roi=(340, 360, 360, 170))
-        for t, b, _ in confirm_items:
-            if "长按进入战斗" in t:
-                bx, by = int(b[0] + b[2] / 2), int(b[1] + b[3] / 2)
-                self.hub.on_battle_escaped()
-                print(f"[BossFloor] 检测到头目确认页，长按「长按进入战斗」({bx}, {by})...")
-                ctrl_long_press(ctrl, bx, by, self.hub.boss_long_press_ms)
-                time.sleep(1.4)
-                return True
+        box = find_press_to_fight_button(context, img)
+        if box:
+            x, y, w, h = box
+            self.hub.on_battle_escaped()
+            ctrl_long_press(ctrl, x + w // 2, y + h // 2, self.hub.boss_long_press_ms)
+            wait_for_combat_panel(context, ctrl, self.hub, max_wait=1.4)
+            return True
 
         # 2. 检查当前视野是否已出现头顶黑框「最终头目」
         boss_items = run_ocr_items(context, img, roi=(140, 100, 450, 420))
@@ -1159,14 +1158,16 @@ class BossFloorStepAct(CustomAction):
                 self.hub.on_battle_escaped()
                 print(f"[BossFloor] 发现「最终头目」黑框 ({bx}, {by})，点击打开确认页...")
                 ctrl.post_click(bx, by).wait()
-                time.sleep(0.85)
-                chk = ensure_720p(ctrl.post_screencap().wait().get())
-                c_items = run_ocr_items(context, chk, roi=(340, 360, 360, 170))
-                lx, ly = 532, 445
-                for ct, cb, _ in c_items:
-                    if "长按进入战斗" in ct:
-                        lx, ly = int(cb[0] + cb[2] / 2), int(cb[1] + cb[3] / 2)
-                        break
+                def ready(frame):
+                    nonlocal box
+                    box = find_press_to_fight_button(context, frame)
+                    return box is not None
+
+                found, chk = wait_until(ctrl, self.hub, ready, max_wait=1.4)
+                if not found or self.hub.should_stop():
+                    return True
+                x, y, w, h = box
+                lx, ly = x + w // 2, y + h // 2
                 if self.hub.session.is_live:
                     save_image_unicode(
                         self.hub.project_root / "logs" / "smoke" / "live_floor12_boss_confirm.png",
@@ -1174,14 +1175,14 @@ class BossFloorStepAct(CustomAction):
                     )
                 print(f"[BossFloor] 长按「长按进入战斗」({lx}, {ly})...")
                 ctrl_long_press(ctrl, lx, ly, self.hub.boss_long_press_ms)
-                time.sleep(1.4)
+                wait_for_combat_panel(context, ctrl, self.hub, max_wait=1.4)
                 return True
 
         # 3. 尚未看到「最终头目」，直接按方向键「上（↑）」前进
         ux, uy = DPAD_CLICK_POINTS["up"]
         print("[BossFloor] 第 12 层直走向上 (↑)...")
         ctrl.post_click(ux, uy).wait()
-        time.sleep(0.82)
+        wait_scene_steady(img, ctrl, self.hub)
         return True
 
 
@@ -1232,5 +1233,7 @@ class LeaveCompletedMonumentAct(CustomAction):
             self.hub.session.completed = name
         self.hub.forget_floor_context()
         self.hub.reset_battle_state()
-        time.sleep(1.6)
+        if self.hub.session.is_live:
+            wait_until(ctrl, self.hub, lambda im: is_clean_overworld_image(im, self.hub.templates_dir),
+                       max_wait=2.5, interval=0.12)
         return True

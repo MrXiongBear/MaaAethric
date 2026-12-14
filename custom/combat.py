@@ -35,24 +35,14 @@ def wait_for_combat_panel(
     ctrl: Controller,
     hub: RuntimeHub,
     max_wait: float = 2.2,
-    interval: float = 0.15,
+    interval: float = 0.10,
 ) -> tuple[bool, np.ndarray]:
     """短轮询等待玩家回合「攻击/法术/逃跑/堡垒」指令面板出现，替代固定长睡。"""
-    img = ensure_720p(ctrl.post_screencap().wait().get())
-    btns = run_ocr_items(context, img, roi=(20, 885, 680, 390))
-    if is_active_combat_command_panel(img, btns, hub.templates_dir):
-        return True, img
-    if not hub.session.is_live:
-        return False, img
-    t0 = time.time()
-    while time.time() - t0 < max_wait:
-        if not hub.sleep(interval):
-            break
-        img = ensure_720p(ctrl.post_screencap().wait().get())
+    def ready(img):
         btns = run_ocr_items(context, img, roi=(20, 885, 680, 390))
-        if is_active_combat_command_panel(img, btns, hub.templates_dir):
-            return True, img
-    return False, img
+        return is_active_combat_command_panel(img, btns, hub.templates_dir)
+
+    return wait_until(ctrl, hub, ready, max_wait=max_wait, interval=interval)
 
 
 class SummonCountReco(CustomRecognition):
@@ -94,10 +84,10 @@ class SummonCountReco(CustomRecognition):
 
         # ITEM-2 默认关闭召唤物检测：不数红血条、不逃跑重随，指令面板一出现就直接循环打「堡垒 III」
         if mode != "inspect" and not self.hub.enable_summon_check:
+            if mode == "need_reroll":
+                return None
             quick_btns = run_ocr_items(context, argv.image, roi=(20, 885, 680, 390))
             if not is_active_combat_command_panel(argv.image, quick_btns, self.hub.templates_dir):
-                return None
-            if mode == "need_reroll":
                 return None
             skill_box = self.hub.battle.skill_cached_box or self.hub.skill_fallback_roi
             for t, b, _ in quick_btns:
@@ -249,13 +239,24 @@ class PressToFightReco(CustomRecognition):
         )
 
 
-class DefeatScreenReco(CustomRecognition):
+class ResultReco(CustomRecognition):
+    def __init__(self, hub=None):
+        super().__init__()
+        self.hub = hub
+
+    def result_items(self, context, image):
+        if self.hub is not None:
+            return self.hub.result_text(context, image)
+        return run_ocr_items(context, image, roi=RESULT_ROI)
+
+
+class DefeatScreenReco(ResultReco):
     """战斗意外阵亡/翻车界面识别器。"""
 
     DEFEAT_KEYWORDS = DEFEAT_WORDS
 
     def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg):
-        items = run_ocr_items(context, argv.image, roi=RESULT_ROI)
+        items = self.result_items(context, argv.image)
         for t, box, _ in items:
             if defeat_text(t):
                 return CustomRecognition.AnalyzeResult(
@@ -265,7 +266,7 @@ class DefeatScreenReco(CustomRecognition):
         return None
 
 
-class VictoryScreenReco(CustomRecognition):
+class VictoryScreenReco(ResultReco):
     """战斗结算页识别器。
 
     普通怪显示「胜利!」、门之守护者与头目显示「击倒头目！」、爆稀有装备/升级时标题变为「已获苦难装备！」等，
@@ -276,7 +277,7 @@ class VictoryScreenReco(CustomRecognition):
     LOOT_KEYWORDS = ("获得战利品", "战利品", "继续")
 
     def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg):
-        items = run_ocr_items(context, argv.image, roi=RESULT_ROI)
+        items = self.result_items(context, argv.image)
         joined = compact("".join(t for t, _, _ in items))
         if defeat_text(joined) or ROOM_WORD in joined or COMPLETE_WORD in joined:
             return None
@@ -323,7 +324,7 @@ class PressToFightConfirmAct(CustomAction):
 
         # 长按其实已经生效、只是技能栏还没渲染时，绝不再补按：009 run2 第 5 层就在这里连按 42 次
         if is_active_combat_command_panel(
-            img_pre, run_ocr_items(context, img_pre, roi=(0, 0, 720, 1280)), self.hub.templates_dir
+            img_pre, run_ocr_items(context, img_pre, roi=(20, 885, 680, 390)), self.hub.templates_dir
         ):
             print("[PressToFight] 画面已是战斗指令面板（长按已生效），跳过重复长按，连击计数清零。")
             self.hub.battle.press_to_fight_not_ready_streak = 0
@@ -419,24 +420,28 @@ class CombatRerollEscapeAct(CustomAction):
         ctrl.post_click(x, y).wait()
         if not self.hub.session.is_live:
             return
-        time.sleep(0.45)
-        img = ensure_720p(ctrl.post_screencap().wait().get())
-        items = run_ocr_items(context, img, roi=(110, 360, 540, 460))
-        joined = " ".join(t for t, _, _ in items)
-        if "逃离战斗" not in joined and "逃跑" not in joined:
+        def confirm(img):
+            nonlocal point
+            items = run_ocr_items(context, img, roi=(65, 240, 590, 690))
+            if not any("逃离战斗" in t or "逃跑" in t for t, _, _ in items):
+                return False
+            for t, b, _ in items:
+                if b[1] > 520 and t.strip() in ("确认", "确定", "是"):
+                    point = int(b[0] + b[2] / 2), int(b[1] + b[3] / 2)
+                    return True
+            return False
+
+        point = None
+        found, img = wait_until(ctrl, self.hub, confirm, max_wait=1.2, interval=0.1)
+        if not found or self.hub.should_stop():
             return
-        cx, cy = 500, 737
-        for t, b, _ in items:
-            if b[1] > 620 and len(t.strip()) <= 4 and t.strip() in ("确认", "确定", "是"):
-                cx, cy = int(b[0] + b[2] / 2), int(b[1] + b[3] / 2)
-                break
+        cx, cy = point
         print(f"[Combat] 弹出「逃离战斗」二次确认框，点击「确认」({cx}, {cy})...")
         save_image_unicode(
             self.hub.project_root / "logs" / "smoke" / "live_escape_confirm_modal.png",
             img,
         )
         ctrl.post_click(cx, cy).wait()
-        time.sleep(0.5)
 
     def _is_back_in_monument_room(self, context: Context, image: np.ndarray) -> bool:
         img = ensure_720p(image)
@@ -565,13 +570,14 @@ class CombatVictoryContinueAct(CustomAction):
         self.hub.floor.prev_step_dir = None
         ctrl.post_click(cx, cy).wait()
         # 短轮询等战利品页关闭回到房间，替代固定 0.95s 死等
+        def dismissed(frame):
+            text = " ".join(t for t, _, _ in self.hub.result_text(context, frame))
+            return not any(k in text for k in VictoryScreenReco.VICTORY_KEYWORDS)
+
         wait_until(
             ctrl,
             self.hub,
-            lambda im: not any(
-                k in " ".join(t for t, _, _ in run_ocr_items(context, im, roi=RESULT_ROI))
-                for k in VictoryScreenReco.VICTORY_KEYWORDS
-            ),
+            dismissed,
             max_wait=1.2,
             interval=0.15,
         )

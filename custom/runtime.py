@@ -13,7 +13,7 @@ from maa.pipeline import JOCR, JRecognitionType
 from pathlib import Path
 from typing import Any, Optional
 from custom.floor_navigator import FloorNavigator
-from custom.rules import EVENT_MONUMENT_FLOORS, PRESS_TO_FIGHT_SUPPRESS_SEC
+from custom.rules import EVENT_MONUMENT_FLOORS, PRESS_TO_FIGHT_SUPPRESS_SEC, RESULT_ROI
 from custom.state_manager import StateManager
 from custom.vision_utils import detect_background_shift, ensure_720p
 
@@ -44,6 +44,8 @@ class SessionContext:
 
 @dataclass(slots=True)
 class FloorContext:
+    result_pixels: bytes | None = field(default=None, repr=False)
+    result_items: tuple = field(default=(), repr=False)
     opens_without_progress: int = 0
     minimap_opens_this_floor: int = 0
     navigator: FloorNavigator = field(default_factory=FloorNavigator)
@@ -262,6 +264,15 @@ class RuntimeHub:
             self.floor.floor_reading_frames += 1
         return self.floor.floor_reading_frames, max(0.0, now - self.floor.floor_reading_since)
 
+    def result_text(self, context, image):
+        """四个结算识别器共享当前帧的一次 OCR。逐字节比较，换楼或任何像素变化即失效。"""
+        pixels = image.tobytes()
+        if self.floor.result_pixels != pixels:
+            items = run_ocr_items(context, image, roi=RESULT_ROI)
+            self.floor.result_items = tuple((text, tuple(box), score) for text, box, score in items)
+            self.floor.result_pixels = pixels
+        return self.floor.result_items
+
     def begin_monument(self) -> None:
         self.session.completed = None
         self.session.defeated = None
@@ -432,18 +443,16 @@ def wait_until(
     predicate,
     max_wait: float = 1.2,
     interval: float = 0.15,
+    first_frame: Optional[np.ndarray] = None,
 ) -> tuple[bool, np.ndarray]:
     """通用事件短轮询：按 0.15s 间隔取帧判断 predicate，命中立刻返回，超时返回最后一次结果。"""
-    t0 = time.time()
-    img = ensure_720p(ctrl.post_screencap().wait().get())
-    if predicate(img):
-        return True, img
-    if not hub.session.is_live:
-        return False, img
-    while time.time() - t0 < max_wait:
-        if not hub.sleep(interval):
-            break
-        img = ensure_720p(ctrl.post_screencap().wait().get())
+    deadline = time.monotonic() + max_wait
+    img = first_frame if first_frame is not None else ensure_720p(ctrl.post_screencap().wait().get())
+    while not hub.should_stop():
         if predicate(img):
             return True, img
+        remaining = deadline - time.monotonic()
+        if not hub.session.is_live or remaining <= 0 or not hub.sleep(min(interval, remaining)):
+            break
+        img = ensure_720p(ctrl.post_screencap().wait().get())
     return False, img
