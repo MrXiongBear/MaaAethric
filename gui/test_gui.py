@@ -272,11 +272,35 @@ def _run_isolated_gui_selftest() -> int:
         check(code == 200 and ping.get("ok"), "/api/ping 返回 ok", str(ping))
         check(ping.get("version") == APP_VERSION, "/api/ping 版本号一致", f"{ping.get('version')} != {APP_VERSION}")
 
+        # 走和桌面窗口相同的静态资源路由，含缓存版本参数。
+        import re
+        from xml.etree import ElementTree
+
+        def asset(path):
+            with urllib.request.urlopen(base + path, timeout=5) as resp:
+                return resp.read().decode("utf-8")
+
+        html = asset("/")
+        ids = re.findall(r'\bid="([^"]+)"', html)
+        check(len(set(ids)) == len(ids), "桌面界面控件标识唯一")
+        js, css = [asset(re.search(r'/static/' + name + r'\?v=\d+', html).group())
+                   for name in (r'app\.js', r'style\.css')]
+        selectors = set(re.findall(r"\$\('#([\w-]+)'\)", js))
+        check(selectors <= set(ids), "脚本引用的界面控件齐全", str(selectors - set(ids)))
+        check({"brief", "full", "monument-grid", "btn-stop", "btn-more"} <= set(ids)
+              and "#page-home" in css, "主控台含四碑表、启停按钮和两种日志视图")
+        for filename, symbols in [("icons", {"running", "check", "pending", "clock", "play", "close"}),
+                                  ("stones", {"fire", "ice", "storm", "leaf"}), ("mark", set())]:
+            svg = ElementTree.fromstring(asset("/static/" + filename + ".svg"))
+            check(svg.tag.endswith("}svg") and symbols <= {s.get("id") for s in svg},
+                  f"界面图标 {filename}.svg 可用")
+
         code, status = request(base, "/api/status")
         items = (status.get("monument") or {}).get("items") or []
         check(code == 200 and status.get("ok"), "/api/status 返回 ok", str(status)[:200])
         check(len(items) == 4, "/api/status 返回 4 座纪念碑", f"got {len(items)}")
-        check(items and all(k in items[0] for k in ("name", "status", "remaining")), "/api/status 卡片字段齐全")
+        check(items and all(k in items[0] for k in ("name", "status", "remaining", "opened_this_round",
+              "opened_iso", "session_clears", "total_clears", "path")), "/api/status 四碑表字段齐全")
         check(((status.get("runner") or {}).get("running")) is False, "/api/status 初始为空闲")
 
         code, modes = request(base, "/api/modes")

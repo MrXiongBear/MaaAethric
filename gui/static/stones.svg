@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <!-- 每座碑用 18 格画布，按整数倍显示。 -->
+  <symbol id="fire" viewBox="0 0 18 18">
+    <path fill="#a46048" d="M2 16h1v-2h2V8h8v6h2v2h1v1H2z"/>
+    <path fill="#df9065" d="M3 14h12v1H3zm2-6h8v2H5zm1 3h6v2H6z"/>
+    <path fill="#673e39" d="M5 10h8v1H5zm3 2h2v2H8zm-5 3h12v1H3z"/>
+    <path fill="#ff8754" d="M5 8V5h1V3h1v2h1V3h1V0h1v2h1v2h1v2h1V4h1v5H5z"/>
+    <path fill="#ffcf84" d="M7 9V6h2V5h1V4h1v3h1v2z"/>
+    <path fill="#fff0ba" d="M9 9V7h1v2zm-6-4V3h1v2zm10-3V1h1v1z"/>
+  </symbol>
+  <symbol id="ice" viewBox="0 0 18 18">
+    <path fill="#5172a4" d="M2 16h1v-2h2V8h8v6h2v2h1v1H2zM4 12H3V9H2V6h2v1h2v5zm8 0V7h2V6h2v3h-1v3z"/>
+    <path fill="#93bcee" d="M3 14h12v1H3zm1-3h10v1H4zM2 6h2v1h1v3H4V9H3V8H2zm14 0v2h-1v1h-1v1h-1V7h1V6z"/>
+    <path fill="#75a2d8" d="M6 8V4h1V3h1V2h1V1h1v2h1v1h1v4h-1v1h-1v1H8V9H7V8z"/>
+    <path fill="#b1e5ff" d="M6 8V4h1V3h1V2h1v8H8V9H7V8zm2 4h2v2H8z"/>
+    <path fill="#effcff" d="M7 5h1V4h1v2H8v2H7zm6-3h1v2h-1zM4 3h1v1H4z"/>
+  </symbol>
+  <symbol id="storm" viewBox="0 0 18 18">
+    <path fill="#967348" d="M2 16h1v-2h2V9H4V5h1V4h1v5h6V6h2v4h-1v4h2v2h1v1H2z"/>
+    <path fill="#e9bd6a" d="M3 14h12v1H3zm2-4h8v1H5zM3 5h2v3H3zm10 0h2v3h-2z"/>
+    <path fill="#514335" d="M7 9h4v4H7zm0-2h5v2H7z"/>
+    <path fill="#ffe384" d="M10 1h4v1h-1v1h-1v1h-1v1h2v2h-1v1h-1v1h-1v1H9v1H8v1H7v-2h1V8H6V6h1V5h1V4h1V3h1z"/>
+    <path fill="#fffae1" d="M10 1h1v2h-1v1H9V3h1zM7 6h4v1H7zM5 2h1v1H5zm10 7h1v1h-1z"/>
+  </symbol>
+  <symbol id="leaf" viewBox="0 0 18 18">
+    <path fill="#537c60" d="M2 16h1v-2h2V9h8v5h2v2h1v1H2z"/>
+    <path fill="#98c082" d="M3 14h12v1H3zm1-5h10v1H4zm2 2h2v2H6zm4 0h2v2h-2z"/>
+    <path fill="#70a76e" d="M8 10V5h1V3h1V2h2V1h4v3h-1v2h-2v1h-3v3zM3 7H2V4h3v1h2v2h1v2H5V8H3z"/>
+    <path fill="#b7dc93" d="M9 6V3h1V2h2V1h4v1h-2v1h-2v1h-1v1h-1v1zM2 4h3v1h2v2H6V6H4V5H2zm6 4h2v3H8zM4 1h1v1H4z"/>
+  </symbol>
+</svg>

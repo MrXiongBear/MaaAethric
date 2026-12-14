@@ -35,7 +35,7 @@ BASE_DIR = GUI_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-APP_VERSION = "1.1.5"
+APP_VERSION = "1.1.6"
 STATIC_DIR = GUI_DIR / "static"
 STATE_DIR = BASE_DIR / "state"
 LOGS_DIR = BASE_DIR / "logs"
@@ -715,6 +715,7 @@ def collect_monuments() -> dict[str, Any]:
             {
                 "name": name,
                 "short": name.replace("纪念碑", ""),
+                "opened_this_round": name in (rnd.get("opened_monuments") or []),
                 "status": status,
                 "remaining": round(remaining, 1),
                 "cooldown_seconds": max(cooldown, float(info.get("synced_remaining") or 0)),

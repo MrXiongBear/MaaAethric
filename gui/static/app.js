@@ -6,7 +6,10 @@ const state = {
   status: null,
   catalog: { modes: [], reserved: [], default: '' },
   lastSeq: 0,
-  cardNodes: new Map(),
+  lines: [],
+  brief: true,
+  floor: null,
+  floorMonument: null,
   monumentBase: null,
   running: false,
   pollTimer: null,
@@ -17,8 +20,8 @@ const state = {
   page: 'home',
 };
 
-const STATUS_LABEL = { ready: '就绪', cooldown: '冷却中', running: '进行中', completed: '已通关', failed: '本轮跳过' };
-const PHASE_LABEL = { opening: '开启阶段', exploring: '探索中', fighting: '战斗中', waiting: '冷却等待', idle: '空闲' };
+const STATUS_LABEL = { ready: '可开启', cooldown: '冷却中', running: '攻略中', completed: '已通关', failed: '本轮跳过', pending: '待攻略' };
+const PHASE_LABEL = { opening: '开启纪念碑', clearing: '清怪中', cooldown: '等待冷却' };
 const KIND_LABEL = { bot: '挂机中', open_once: '单碑测试中', test_all: '自检中' };
 
 /* ---------------- 显式关闭收尾 ---------------- */
@@ -88,25 +91,22 @@ function toast(message, kind = '') {
 
 /* ---------------- 页面切换 ---------------- */
 
-const PAGE_META = {
-  home: ['主控台', '四座纪念碑实时状态与挂机控制'],
-  settings: ['参数设置', '仅写入 config/user.json，不动只读配置'],
-  about: ['关于 / 架构', '版本信息与运行链路速查'],
-};
+const PAGE_META = {home: '主控台', settings: '参数设置', about: '关于'};
 
 function switchPage(page, updateHash = true) {
-  if (!PAGE_META[page]) page = 'home';
+  if (!Object.hasOwn(PAGE_META, page) || state.page === page) return;
   state.page = page;
   document.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.setAttribute('aria-current', btn.dataset.page === page ? 'page' : 'false');
     btn.classList.toggle('is-active', btn.dataset.page === page);
   });
   ['home', 'settings', 'about'].forEach((key) => {
     const el = document.getElementById(`page-${key}`);
     if (el) el.classList.toggle('is-active', key === page);
   });
-  const [title, sub] = PAGE_META[page] || PAGE_META.home;
-  $('#page-title').textContent = title;
-  $('#page-sub').textContent = sub;
+  if (page === 'home') scrollLogs();
+  $('#menu').hidden = true;
+  $('#btn-more').setAttribute('aria-expanded', 'false');
   updateTitle();
   if (updateHash) history.replaceState(null, '', `#${page}`);
   if (page === 'settings') loadConfig().catch((err) => toast(err.message, 'err'));
@@ -115,7 +115,7 @@ function switchPage(page, updateHash = true) {
 
 function updateTitle() {
   const version = state.status?.version || '1.1';
-  const name = state.page === 'home' ? '' : ` · ${PAGE_META[state.page][0]}`;
+  const name = state.page === 'home' ? '' : ` · ${PAGE_META[state.page]}`;
   document.title = `MaaAethric v${version}${name}`;
 }
 
@@ -147,107 +147,105 @@ function fillModeSelects() {
     });
     el.value = current;
   });
-  const mode = modeById(current);
-  $('#side-mode').textContent = mode ? mode.display_name : '未加载模式';
 }
 
-/* ---------------- 纪念碑卡片 ---------------- */
+/* ---------------- 四碑状态 ---------------- */
 
-function ensureCards(items) {
+const STONES = { 瓦肯: 'fire', 以斯拉: 'ice', 索尔: 'storm', 狄蜜特: 'leaf' };
+const ICONS = { ready: 'play', cooldown: 'clock', running: 'running', completed: 'check', failed: 'close', pending: 'pending' };
+
+function stone(short) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  svg.setAttribute('class', 'stone');
+  svg.setAttribute('aria-hidden', 'true');
+  use.setAttribute('href', '/static/stones.svg#' + (STONES[short] || 'ice'));
+  svg.append(use);
+  return svg;
+}
+
+function ensureRows(items) {
   const grid = $('#monument-grid');
-  const sameSet =
-    grid.children.length === items.length && items.every((it) => state.cardNodes.has(it.name));
-  if (sameSet) return;
-  grid.innerHTML = '';
-  state.cardNodes.clear();
+  if (grid.rows.length === items.length && items.every((it, i) => grid.rows[i].dataset.name === it.name)) return;
+  grid.replaceChildren();
   items.forEach((it) => {
-    const card = document.createElement('div');
-    card.className = 'mon-card';
-    card.innerHTML = `
-      <div class="mon-head"><span class="mon-name"></span><span class="pill"></span></div>
-      <div class="mon-time"></div>
-      <div class="bar"><i></i></div>
-      <div class="mon-foot"><span class="mon-opened"></span><span class="mon-path"></span></div>
-      <div class="mon-clears"></div>`;
-    card.querySelector('.mon-name').textContent = it.short;
-    grid.appendChild(card);
-    state.cardNodes.set(it.name, card);
+    const row = grid.insertRow();
+    row.dataset.name = it.name;
+    row.innerHTML = '<th scope="row"></th><td><span class="status"><svg class="icon" aria-hidden="true"><use/></svg><span></span></span></td>'
+      + '<td></td><td></td><td></td><td></td><td></td>';
+    row.cells[0].append(stone(it.short), it.short);
   });
 }
 
-function paintCards() {
+function displayStatus(it, remaining, round, active) {
+  if (it.status === 'running') return active ? 'running' : 'pending';
+  if (['completed', 'failed'].includes(it.status)) return it.status;
+  if (round.phase !== 'cooldown' && (it.opened_this_round ?? (round.total && round.opened === round.total))) return 'pending';
+  return remaining ? 'cooldown' : 'ready';
+}
+
+function paintRows() {
   const base = state.monumentBase;
-  if (!base) return;
+  if (!base || !state.connected) return;
   const drift = (Date.now() - base.at) / 1000;
-  base.items.forEach((it) => {
-    const card = state.cardNodes.get(it.name);
-    if (!card) return;
-    let status = it.status;
-    let remaining = Math.max(0, it.remaining - drift);
-    if (status === 'cooldown' && remaining <= 0) {
-      status = 'ready';
-      remaining = 0;
+  const runner = state.status.runner;
+  const active = runner.running && runner.kind === 'bot';
+  const round = state.status.monument.round;
+  const elapsed = Math.floor((runner.elapsed || 0) + drift);
+  $('#elapsed').textContent = runner.running ? fmtSeconds(elapsed).padStart(8, '00:00:00') : '';
+  const rows = $('#monument-grid').rows;
+  base.items.forEach((it, i) => {
+    const row = rows[i];
+    const remaining = Math.max(0, Math.ceil(it.remaining - drift));
+    const status = displayStatus(it, remaining, round, active);
+    if (row.dataset.status !== status) {
+      row.dataset.status = status;
+      row.querySelector('.status use').setAttribute('href', '/static/icons.svg#' + ICONS[status]);
+      row.querySelector('.status span').textContent = STATUS_LABEL[status];
     }
-    card.dataset.status = status;
-    const pill = card.querySelector('.pill');
-    pill.className = `pill pill-${status}`;
-    pill.textContent = STATUS_LABEL[status] || status;
-
-    const timeEl = card.querySelector('.mon-time');
-    timeEl.className = 'mon-time';
-    if (status === 'cooldown') {
-      timeEl.textContent = fmtSeconds(remaining);
-    } else if (status === 'ready') {
-      timeEl.textContent = '可开启';
-      timeEl.classList.add('is-ready');
-    } else if (status === 'completed') {
-      timeEl.textContent = '已通关';
-      timeEl.classList.add('is-done');
-    } else if (status === 'failed') {
-      timeEl.textContent = '本轮跳过';
-      timeEl.classList.add('is-failed');
-    } else {
-      timeEl.textContent = '进行中';
-    }
-
-    const ratio =
-      status === 'cooldown' && it.cooldown_seconds
-        ? Math.min(1, Math.max(0, 1 - remaining / it.cooldown_seconds))
-        : status === 'ready' || status === 'completed'
-          ? 1
-          : status === 'failed'
-            ? 0.35
-            : 0.5;
-    card.querySelector('.bar i').style.width = `${(ratio * 100).toFixed(1)}%`;
-
-    card.querySelector('.mon-opened').textContent = it.opened_iso
-      ? `${it.opened_iso.slice(11, 16)} 开启`
-      : '本轮未开启';
-    card.querySelector('.mon-path').textContent = it.path || '';
-    card.querySelector('.mon-clears').textContent =
-      `本次 ${it.session_clears ?? 0} 次 · 累计 ${it.total_clears ?? 0} 次`;
+    const cells = row.cells;
+    cells[2].textContent = it.path || '—';
+    cells[2].classList.toggle('dim', !it.path);
+    cells[3].textContent = it.opened_iso?.slice(11, 19) || '—';
+    cells[3].title = (it.opened_iso || '').replace('T', ' ');
+    cells[4].textContent = remaining ? fmtSeconds(remaining) : '—';
+    cells[5].textContent = it.session_clears ?? 0;
+    cells[6].textContent = it.total_clears ?? 0;
   });
 }
 
-/* ---------------- 本轮进度 ---------------- */
+function renderHeading() {
+  if (!state.status || !state.connected) return;
+  const {runner, monument: {round}} = state.status;
+  let title = '等待启动';
+  if (runner.running && runner.kind === 'bot') {
+    title = round.current_monument || PHASE_LABEL[round.phase] || '正在启动';
+    if (round.current_monument && round.phase === 'clearing' && state.floor &&
+        state.floorMonument === round.current_monument) {
+      title += ' · 第 ' + state.floor + ' 层';
+    }
+  } else if (runner.running) {
+    title = runner.kind === 'test_all' ? '运行自检' : '单碑测试';
+  } else if (runner.exit_code != null) {
+    title = runner.exit_code ? '任务异常结束' : '任务已结束';
+  }
+  $('#mode-title').textContent = title;
+}
 
 function renderRound(round) {
-  if (!round) return;
-  $('#round-id').textContent = `第 ${round.session_round || round.round_id || 0} 轮`;
-  $('#round-phase').textContent = PHASE_LABEL[round.phase] || round.phase || '—';
-  const total = round.total || 4;
-  const done = (round.completed || 0) + (round.failed || 0);
-  $('#round-fill').style.width = `${Math.min(100, (done / total) * 100)}%`;
-  const parts = [
-    `已通关 ${round.completed || 0}`,
-    `已开启 ${round.opened || 0}`,
-    `跳过 ${round.failed || 0}`,
-    `进度 ${done}/${total}`,
-  ];
-  if (round.current_monument) parts.push(`当前：${round.current_monument}`);
-  if (round.used_paths && round.used_paths.length) parts.push(`路线：${round.used_paths.join('、')}`);
-  if (round.updated_at) parts.push(`更新 ${round.updated_at.replace('T', ' ').slice(11, 19)}`);
-  $('#round-meta').textContent = parts.join(' · ');
+  $('#round-id').textContent = '第 ' + (round.session_round || 1) + ' 轮';
+  const active = state.running && state.status.runner.kind === 'bot';
+  $('#round-phase').textContent = active
+    ? (round.current_monument ? PHASE_LABEL[round.phase] || '' : '')
+    : (round.updated_at ? '上次记录' : '');
+  $('#opened').textContent = round.opened;
+  $('#skipped').textContent = round.failed;
+  $('#cleared').textContent = round.completed + ' / ' + round.total;
+  const segments = $('#segments');
+  if (segments.children.length !== round.total) {
+    segments.replaceChildren(...Array.from({length: round.total}, () => document.createElement('i')));
+  }
+  Array.from(segments.children).forEach((seg, i) => seg.classList.toggle('done', i < round.completed));
 }
 
 /* ---------------- 状态轮询 ---------------- */
@@ -255,61 +253,47 @@ function renderRound(round) {
 function setConnected(ok) {
   state.connected = ok;
   const badge = $('#badge-conn');
-  badge.className = `badge ${ok ? 'is-ok' : 'is-err'}`;
-  badge.querySelector('span').textContent = ok ? '本地服务已连接' : '本地服务已断开';
-  const dot = $('#side-dot');
+  badge.className = ok ? 'ok' : 'off';
+  badge.textContent = ok ? '本地服务已连接' : '连接中断，正在重试';
   if (!ok) {
-    dot.className = 'dot is-off';
-    $('#side-text').textContent = '服务已断开';
+    $('#badge-run').textContent = '状态未更新';
+    $('#mode-title').textContent = '等待重新连接';
+    $('#elapsed').textContent = '';
   }
+  $('#btn-stop').hidden = !state.running;
+  $('#btn-start').hidden = state.running;
+  $('#btn-stop').disabled = $('#btn-kill').disabled = !ok || !state.running;
+  $('#btn-start').disabled = $('#btn-test').disabled = $('#btn-open-once').disabled = !ok || state.running;
+  $('#mode-select').disabled = !ok || state.running;
 }
 
 function renderStatus(st) {
+  const {runner, monument: {items, round}} = st;
+  if (runner.started_at !== state.status?.runner.started_at ||
+      (round.current_monument !== state.status?.monument.round.current_monument &&
+       round.current_monument !== state.floorMonument)) {
+    state.floor = null;
+    state.floorMonument = null;
+  }
   state.status = st;
+  state.running = runner.running;
   setConnected(true);
   if (st.version) {
-    $('#brand-version').textContent = `v${st.version}`;
-    $('#about-version').textContent = `v${st.version}`;
+    $('#brand-version').textContent = $('#about-version').textContent = 'v' + st.version;
     updateTitle();
   }
-  const runner = st.runner || {};
-  state.running = !!runner.running;
-
-  const badge = $('#badge-run');
-  if (runner.running) {
-    badge.className = 'badge is-run';
-    badge.textContent = `${KIND_LABEL[runner.kind] || '运行中'} ${Math.round(runner.elapsed || 0)}s`;
-    $('#side-dot').className = 'dot is-run';
-    $('#side-text').textContent = KIND_LABEL[runner.kind] || '运行中';
-  } else {
-    $('#side-dot').className = 'dot is-on';
-    $('#side-text').textContent = '本地服务已连接';
-    if (runner.exit_code !== null && runner.exit_code !== undefined) {
-      const okExit = runner.exit_code === 0;
-      badge.className = `badge ${okExit ? 'is-ok' : 'is-err'}`;
-      badge.textContent = okExit ? '上次任务正常退出' : `上次退出码 ${runner.exit_code}`;
-    } else {
-      badge.className = 'badge';
-      badge.textContent = '空闲';
-    }
-  }
-
-  $('#btn-start').disabled = state.running;
-  $('#btn-stop').disabled = !state.running;
-  $('#btn-kill').disabled = !state.running;
-  $('#mode-select').disabled = state.running;
-
-  const items = st.monument?.items || [];
-  ensureCards(items);
+  $('#badge-run').textContent = runner.running
+    ? KIND_LABEL[runner.kind] || '运行中'
+    : runner.exit_code ? '退出码 ' + runner.exit_code : '空闲';
+  $('#badge-run').classList.toggle('is-err', !runner.running && !!runner.exit_code);
+  ensureRows(items);
   state.monumentBase = { at: Date.now(), items };
-  paintCards();
-  renderRound(st.monument?.round);
-
-  if (st.mode?.id) {
+  paintRows();
+  renderRound(round);
+  renderHeading();
+  if (st.mode?.id && state.catalog.default !== st.mode.id) {
     state.catalog.default = st.mode.id;
-    if (!state.running && $('#mode-select').value !== st.mode.id) {
-      $('#mode-select').value = st.mode.id;
-    }
+    $('#mode-select').value = st.mode.id;
   }
   renderAbout();
 }
@@ -327,16 +311,6 @@ async function loadCatalog() {
   const data = await api('/api/modes');
   state.catalog = { modes: data.modes || [], reserved: data.reserved || [], default: data.default || '' };
   fillModeSelects();
-  const reservedBox = $('#about-reserved');
-  if (reservedBox) {
-    reservedBox.innerHTML = '';
-    state.catalog.reserved.forEach((r) => {
-      const chip = document.createElement('span');
-      chip.className = 'chip';
-      chip.textContent = `${r.display_name} · 置灰预留`;
-      reservedBox.appendChild(chip);
-    });
-  }
 }
 
 /* ---------------- 日志 ---------------- */
@@ -350,28 +324,100 @@ function classify(text) {
   return '';
 }
 
-function appendLogLines(lines) {
+const FLOOR_ENTRY = /^\[Floor\] 检测到进入新楼层[:：]\s*房间 (\d+) OF (\d+)/;
+const COMPLETED = /^\[State\] (\S+纪念碑 已通关：本次 .*)/;
+const FLOOR_CORRECTION = /^\[Floor\].*(?:纠正为「房间 |兜底判定为第 )(\d+) OF (\d+)/;
+
+// 始终保留原行供“全部”查看，摘要不参与游戏判断。
+function briefEvent(line) {
+  const text = line.text;
+  const kind = classify(text);
+  if (kind === 'is-err') return ['异常', text, kind];
+  if (line.kind === 'test_all') return ['自检', text, kind];
+  let m;
+  if ((m = text.match(FLOOR_ENTRY))) return ['探索', '进入第 ' + m[1] + ' 层', 'is-info'];
+  if ((m = text.match(/^\[FloorSummary\] 房间 (\d+) OF \d+ 结束.*用时=([\d.]+)s/))) {
+    return ['过层', '第 ' + m[1] + ' 层结束，用时 ' + m[2] + ' 秒', 'is-ok'];
+  }
+  if ((m = text.match(/点击活动怪标签「(.+?)」/))) return ['探索', '发现' + m[1], 'is-info'];
+  if (text.includes('[Combat] 战斗胜利')) return ['战斗', '战斗胜利', 'is-ok'];
+  if ((m = text.match(/命中优先级\[(.*?)\]，点选 (left|middle|right)/))) {
+    const pos = {left:'左侧', middle:'中间', right:'右侧'}[m[2]];
+    return ['宝箱', '选择' + pos + '宝箱' + (m[1].startsWith('兜底') ? '' : '（' + m[1] + '）'), 'is-warn'];
+  }
+  if ((m = text.match(COMPLETED))) return ['通关', m[1], 'is-ok'];
+  if (text.includes('拒绝')) return ['提示', text, 'is-warn'];
+  if ((m = text.match(/目标纪念碑=(.+?纪念碑)/))) return ['探索', '前往' + m[1], 'is-info'];
+  if ((m = text.match(/前往开启纪念碑: (.+?纪念碑)/))) return ['开碑', '前往' + m[1], 'is-info'];
+  if ((m = text.match(/^\[GUI\] 启动 (\w+)/))) return ['任务', KIND_LABEL[m[1]] || '已启动'];
+  if (/^\[GUI\].*子进程已退出/.test(text)) return ['任务', '任务已结束'];
+  if (text.includes('点击「开启之门」')) return ['探索', '开启下一道门', 'is-info'];
+  if (/警告|退避|熔断|落败|阵亡|强制终止|停机|退出|连接断开|(?<!防)跳过/.test(text)) return ['提示', text, 'is-warn'];
+  if (/冷却已到期/.test(text)) return ['轮次', '冷却结束，开始新一轮', 'is-info'];
+  return null;
+}
+
+function scrollLogs() {
   const body = $('#log-body');
-  const empty = $('#log-empty');
-  if (empty) empty.remove();
-  const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
-  lines.forEach((line) => {
+  if ($('#autoscroll').checked) body.scrollTop = body.scrollHeight;
+}
+
+function showLogs(lines, reset = false) {
+  const body = $('#log-body');
+  if (reset) body.replaceChildren();
+  const fragment = document.createDocumentFragment();
+  for (const line of lines) {
+    const event = state.brief ? briefEvent(line) : ['', line.text, classify(line.text)];
+    if (!event) continue;
+    const [label, message, color] = event;
     const row = document.createElement('div');
-    row.className = `log-line ${classify(line.text)}`;
-    const t = document.createElement('span');
-    t.className = 'log-time';
-    t.textContent = line.t;
-    const s = document.createElement('span');
-    s.className = 'log-text';
-    s.textContent = line.text;
-    row.appendChild(t);
-    row.appendChild(s);
-    body.appendChild(row);
-  });
-  while (body.children.length > 900) body.removeChild(body.firstChild);
-  const count = body.querySelectorAll('.log-line').length;
-  $('#log-count').textContent = `${count} 行`;
-  if ($('#autoscroll').checked && nearBottom) body.scrollTop = body.scrollHeight;
+    row.className = 'log-line ' + (label ? 'summary ' : '') + (color || '');
+    const time = document.createElement('time');
+    time.textContent = line.t;
+    row.append(time);
+    if (label) {
+      const tag = document.createElement('strong');
+      tag.textContent = label;
+      row.append(tag);
+      row.title = line.text;
+    }
+    const content = document.createElement('span');
+    content.textContent = message;
+    row.append(content);
+    row.dataset.seq = line.seq;
+    fragment.append(row);
+  }
+  if (fragment.childElementCount) {
+    body.querySelector('.empty')?.remove();
+    body.append(fragment);
+    scrollLogs();
+  } else if (!body.childElementCount) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = state.lines.length ? '暂无关键事件，可切换到全部日志' : '等待新的日志';
+    body.append(empty);
+  }
+}
+
+function appendLogLines(lines) {
+  for (const line of lines) {
+    const target = line.text.match(/目标纪念碑=(.+?纪念碑)/);
+    if (target || /^\[GUI\] 启动/.test(line.text) || COMPLETED.test(line.text)) {
+      state.floorMonument = target?.[1] || null;
+      state.floor = null;
+    }
+    const floor = line.text.match(FLOOR_ENTRY) || line.text.match(FLOOR_CORRECTION);
+    if (line.kind === 'bot' && floor && Number(floor[2]) === state.status?.mode.expected_floors) {
+      state.floorMonument ||= state.status.monument.round.current_monument;
+      state.floor = Number(floor[1]);
+    }
+  }
+  renderHeading();
+  state.lines = state.lines.concat(lines).slice(-900);
+  showLogs(lines.slice(-900));
+  const body = $('#log-body');
+  while (Number(body.firstElementChild?.dataset.seq) < state.lines[0].seq) body.firstElementChild.remove();
+  if (!body.childElementCount) showLogs([]);
 }
 
 async function pollLogs() {
@@ -403,7 +449,7 @@ async function startBot() {
 
 async function stopBot() {
   try {
-    toast('已发送优雅停止，等待子进程安全退出…');
+    toast('正在安全停止，请稍候…');
     const data = await api('/api/stop', { method: 'POST' });
     toast(data.already ? '当前没有运行中的任务' : `已停止（退出码 ${data.exit_code ?? 0}）`, 'ok');
     pollStatus();
@@ -413,7 +459,7 @@ async function stopBot() {
 }
 
 async function killBot() {
-  if (!window.confirm('强制终止会立即杀掉子进程（可能丢失当前楼层进度），确定继续？')) return;
+  if (!window.confirm('强制终止可能丢失当前楼层进度，确定继续？')) return;
   try {
     await api('/api/kill', { method: 'POST' });
     toast('已强制终止', 'ok');
@@ -428,18 +474,17 @@ function openMonumentDialog() {
   list.innerHTML = '';
   (state.monumentBase?.items || []).forEach((it) => {
     const btn = document.createElement('button');
-    btn.className = 'btn btn-ghost';
-    btn.textContent = it.short;
+    btn.append(stone(it.short), it.short);
     btn.addEventListener('click', () => {
       runOpenOnce(it.name);
     });
     list.appendChild(btn);
   });
-  $('#modal-monument').hidden = false;
+  $('#modal-monument').showModal();
 }
 
 async function runOpenOnce(monument) {
-  $('#modal-monument').hidden = true;
+  $('#modal-monument').close();
   try {
     await api('/api/action/open-once', { method: 'POST', body: { monument } });
     toast(`单碑测试已启动：${monument}`, 'ok');
@@ -470,6 +515,7 @@ async function openTarget(target) {
 /* ---------------- 设置 ---------------- */
 
 async function loadConfig() {
+  $('#btn-save-config').disabled = true;
   const data = await api('/api/config');
   const eff = data.effective || {};
   const user = data.user || {};
@@ -483,6 +529,7 @@ async function loadConfig() {
   $('#f-skill-keyword').value = eff.combat?.skill_keyword ?? '';
   $('#f-chest-priority').value = (eff.exploration?.chest_priority || []).join(', ');
   $('#f-mode').value = eff.mode_id || state.catalog.default;
+  $('#btn-save-config').disabled = false;
 }
 
 async function saveConfig(event) {
@@ -499,15 +546,15 @@ async function saveConfig(event) {
     combat: { skill_keyword: $('#f-skill-keyword').value.trim() },
     exploration: {
       chest_priority: $('#f-chest-priority')
-        .value.split(',')
+        .value.split(/[,，、]/)
         .map((s) => s.trim())
         .filter(Boolean),
     },
     mode_id: $('#f-mode').value,
   };
   try {
-    const data = await api('/api/config', { method: 'POST', body: payload });
-    toast(`已保存到 ${data.path}`, 'ok');
+    await api('/api/config', { method: 'POST', body: payload });
+    toast('设置已保存，下次启动任务时生效', 'ok');
     await loadCatalog();
     await pollStatus();
   } catch (err) {
@@ -521,9 +568,7 @@ function renderAbout() {
   const st = state.status;
   if (!st) return;
   const mode = modeById(st.mode?.id || state.catalog.default);
-  $('#about-mode').textContent = mode
-    ? `${mode.display_name}（${mode.expected_floors} 层 · ${mode.id}）`
-    : '—';
+  $('#about-mode').textContent = mode?.display_name || '—';
   $('#about-python').textContent = st.server?.python || '—';
   $('#about-url').textContent = `http://127.0.0.1:${st.server?.port || location.port}/`;
 }
@@ -544,20 +589,35 @@ async function boot() {
   $('#btn-test').addEventListener('click', runSelfTest);
   $('#btn-logs').addEventListener('click', () => openTarget('logs'));
   $('#btn-clear').addEventListener('click', () => {
-    const body = $('#log-body');
-    body.innerHTML = '<div class="log-empty" id="log-empty">日志已清空（服务端仍在继续记录）。</div>';
-    $('#log-count').textContent = '0 行';
+    state.lines = [];
+    showLogs([], true);
   });
+  for (const id of ['brief', 'full']) {
+    $('#' + id).addEventListener('click', () => {
+      state.brief = id === 'brief';
+      $('#brief').setAttribute('aria-pressed', String(state.brief));
+      $('#full').setAttribute('aria-pressed', String(!state.brief));
+      showLogs(state.lines, true);
+    });
+  }
+  $('#autoscroll').addEventListener('change', scrollLogs);
   $('#settings-form').addEventListener('submit', saveConfig);
-  $('#btn-reload-config').addEventListener('click', () => loadConfig().then(() => toast('已重新读取配置', 'ok')));
-  document.querySelectorAll('[data-close]').forEach((btn) => {
-    btn.addEventListener('click', () => { $('#modal-monument').hidden = true; });
-  });
-  $('#modal-monument').addEventListener('click', (e) => {
-    if (e.target.id === 'modal-monument') $('#modal-monument').hidden = true;
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') $('#modal-monument').hidden = true;
+  $('#btn-reload-config').addEventListener('click', () => loadConfig()
+    .then(() => toast('已重新读取配置', 'ok')).catch(err => toast(err.message, 'err')));
+  const modal = $('#modal-monument');
+  $('[data-close]').addEventListener('click', () => modal.close());
+  const more = $('#btn-more');
+  const menu = $('#menu');
+  function toggleMenu(open) {
+    menu.hidden = !open;
+    more.setAttribute('aria-expanded', String(open));
+  }
+  document.addEventListener('click', e => toggleMenu(!!e.target.closest('#btn-more') && menu.hidden));
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !menu.hidden) {
+      toggleMenu(false);
+      more.focus();
+    }
   });
 
   try {
@@ -581,7 +641,7 @@ async function boot() {
   state.heartbeatTimer = setInterval(beat, 2000);
   state.pollTimer = setInterval(pollStatus, 2000);
   state.logTimer = setInterval(pollLogs, 1000);
-  state.tickTimer = setInterval(paintCards, 1000);
+  state.tickTimer = setInterval(paintRows, 1000);
   pollLogs();
 }
 

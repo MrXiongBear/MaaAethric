@@ -265,6 +265,9 @@ def check_required_files(stage: Path, with_runtime: bool) -> None:
         "gui/static/index.html",
         "gui/static/app.js",
         "gui/static/style.css",
+        "gui/static/icons.svg",
+        "gui/static/stones.svg",
+        "gui/static/mark.svg",
         "config.json",
         "README.md",
         "CHANGELOG.md",
@@ -322,7 +325,7 @@ def make_zip(stage: Path, zip_path: Path, top_dir: str) -> tuple[int, int]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="构建 MaaAethric 绿色便携发布包")
-    ap.add_argument("--version", default="1.1.5", help="发布版本号（默认 1.1.5）")
+    ap.add_argument("--version", default="1.1.6", help="发布版本号（默认 1.1.6）")
     ap.add_argument("--no-runtime", action="store_true", help="不打运行时（需目标机自带 Python）")
     ap.add_argument("--python-home", default="", help="指定基础 Python 目录（默认自动探测）")
     ap.add_argument("--keep-staging", action="store_true", help="保留 build/ 暂存目录")

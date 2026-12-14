@@ -5,231 +5,127 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>MaaAethric</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%234a6fe0'/%3E%3Cpath d='M5 19V9l7-6 7 6v10' fill='none' stroke='%23e2ebff' stroke-width='1.8' stroke-linejoin='round'/%3E%3Cpath d='M10 19v-5h4v5' fill='none' stroke='%23e2ebff' stroke-width='1.8'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/mark.svg">
+<link rel="stylesheet" href="/static/style.css?v=116">
+<script defer src="/static/app.js?v=116"></script>
 </head>
 <body>
-<div class="app">
-  <aside class="sidebar">
-    <div class="brand">
-      <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-          <path d="M4 21V11l8-7 8 7v10"/>
-          <path d="M9 21v-6h6v6"/>
-          <path d="M4 21h16"/>
-        </svg>
-      </div>
-      <div class="brand-text">
-        <strong>MaaAethric</strong>
-        <span id="brand-version">v1.1</span>
-      </div>
-    </div>
-
-    <nav class="nav" id="nav">
-      <button class="nav-item is-active" data-page="home">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/>
-          <rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/>
-        </svg>
-        <span>主控台</span>
-      </button>
-      <button class="nav-item" data-page="settings">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="3.2"/>
-          <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.09A1.7 1.7 0 0 0 20.96 10H21a2 2 0 1 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15z"/>
-        </svg>
-        <span>参数设置</span>
-      </button>
-      <button class="nav-item" data-page="about">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="9"/><path d="M12 16v-5"/><path d="M12 8h.01"/>
-        </svg>
-        <span>关于 / 架构</span>
-      </button>
+<header>
+  <div class="wrap top">
+    <div class="brand"><img src="/static/mark.svg" alt="">MaaAethric <small id="brand-version"></small></div>
+    <nav aria-label="主导航">
+      <button class="nav-item is-active" data-page="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#home"/></svg>主控台</button>
+      <button class="nav-item" data-page="settings"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"/></svg>参数设置</button>
+      <button class="nav-item" data-page="about"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#about"/></svg>关于</button>
     </nav>
-
-    <div class="side-foot">
-      <div class="side-row"><span class="dot" id="side-dot"></span><span id="side-text">正在连接本地服务…</span></div>
-      <div class="side-row dim" id="side-mode">—</div>
-    </div>
-  </aside>
-
-  <main class="main">
-    <header class="topbar">
-      <div class="titles">
-        <h1 id="page-title">主控台</h1>
-        <p id="page-sub">四座纪念碑实时状态与挂机控制</p>
-      </div>
-      <div class="top-actions">
-        <span class="badge" id="badge-conn"><i class="dot"></i><span>本地服务</span></span>
-        <span class="badge" id="badge-run">空闲</span>
-      </div>
-    </header>
-
-    <section class="page page-home is-active" id="page-home">
-      <div class="panel control">
-        <div class="control-mode">
-          <label class="field-label" for="mode-select">玩法模式</label>
-          <div class="select-wrap">
-            <select id="mode-select"></select>
-          </div>
-        </div>
-        <div class="control-buttons">
-          <button class="btn btn-primary" id="btn-start">
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>
-            开始挂机
-          </button>
-          <button class="btn btn-ghost" id="btn-stop" disabled>
-            <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg>
-            优雅停止
-          </button>
-          <button class="btn btn-ghost btn-danger" id="btn-kill" disabled>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
-            强制终止
-          </button>
-        </div>
-      </div>
-
-      <div class="monument-grid" id="monument-grid"></div>
-
-      <div class="panel round">
-        <div class="round-main">
-          <div class="round-title">
-            <span>本轮进度</span>
-            <span class="chip" id="round-id">第 — 轮</span>
-            <span class="chip chip-dim" id="round-phase">—</span>
-          </div>
-          <div class="round-track"><div class="round-fill" id="round-fill"></div></div>
-          <div class="round-meta" id="round-meta">等待状态数据…</div>
-        </div>
-        <div class="round-actions">
-          <button class="btn btn-mini" id="btn-open-once">单碑测试</button>
-          <button class="btn btn-mini" id="btn-test">运行自检</button>
-          <button class="btn btn-mini" id="btn-logs">日志目录</button>
-        </div>
-      </div>
-
-      <div class="panel log">
-        <div class="log-head">
-          <div class="log-title">运行日志 <span class="dim" id="log-count">0 行</span></div>
-          <div class="log-tools">
-            <label class="switch"><input type="checkbox" id="autoscroll" checked><span>自动滚动</span></label>
-            <button class="btn btn-mini" id="btn-clear">清空</button>
-          </div>
-        </div>
-        <div class="log-body" id="log-body">
-          <div class="log-empty" id="log-empty">暂无日志。点击「开始挂机」后，这里会实时滚动显示运行输出。</div>
-        </div>
-      </div>
-    </section>
-
-    <section class="page page-scroll" id="page-settings">
-      <form id="settings-form" autocomplete="off">
-        <div class="panel form-panel">
-          <div class="panel-head"><h2>设备连接</h2><p>留空的路径会按 MuMu 常见安装位置自动探测。</p></div>
-          <div class="form-grid">
-            <label class="field">
-              <span>ADB 地址</span>
-              <input type="text" id="f-address" placeholder="127.0.0.1:16384" spellcheck="false">
-            </label>
-            <label class="field">
-              <span>模拟器序号（多开实例）</span>
-              <input type="number" id="f-mumu-index" min="0" max="20" step="1">
-            </label>
-            <label class="field field-wide">
-              <span>adb.exe 路径</span>
-              <input type="text" id="f-adb-path" placeholder="留空则自动探测（例如 MuMu 自带 adb）" spellcheck="false">
-            </label>
-            <label class="field field-wide">
-              <span>MuMuManager.exe 路径</span>
-              <input type="text" id="f-mumu-manager" placeholder="留空则自动探测" spellcheck="false">
-            </label>
-            <label class="switch-row">
-              <input type="checkbox" id="f-auto-detect">
-              <span class="switch-ui"></span>
-              <span class="switch-label">自动探测模拟器<em>按 MuMu 安装目录与 adb 列表自动寻找可用设备</em></span>
-            </label>
-            <label class="switch-row">
-              <input type="checkbox" id="f-mumu-extras">
-              <span class="switch-ui"></span>
-              <span class="switch-label">MuMu 极速截图<em>走 EmulatorExtras 直读帧缓冲，比 ADB 截图快很多</em></span>
-            </label>
-          </div>
-        </div>
-
-        <div class="panel form-panel">
-          <div class="panel-head"><h2>战斗与探索</h2><p>只影响公共底座参数，模式专属参数仍由 config/modes/ 决定。</p></div>
-          <div class="form-grid">
-            <label class="field">
-              <span>战斗技能关键词</span>
-              <input type="text" id="f-skill-keyword" placeholder="堡垒">
-            </label>
-            <label class="field">
-              <span>宝箱优先级（逗号分隔，从高到低）</span>
-              <input type="text" id="f-chest-priority" placeholder="钥匙, 欧币, 材料">
-            </label>
-            <label class="field field-wide">
-              <span>默认模式</span>
-              <div class="select-wrap">
-                <select id="f-mode"></select>
-              </div>
-            </label>
-          </div>
-        </div>
-
-        <div class="settings-foot">
-          <p class="hint">保存只写入 <code>config/user.json</code>；<code>config.json</code> 与 <code>config/modes/*.json</code> 保持只读，升级覆盖发布包不会丢配置。</p>
-          <div class="foot-buttons">
-            <button type="button" class="btn btn-ghost" id="btn-reload-config">重新读取</button>
-            <button type="submit" class="btn btn-primary" id="btn-save-config">保存设置</button>
-          </div>
-        </div>
-      </form>
-    </section>
-
-    <section class="page page-scroll" id="page-about">
-      <div class="panel form-panel">
-        <div class="panel-head"><h2>版本信息</h2><p>绿色便携包，双击 MaaAethric.vbs 即可启动本窗口。</p></div>
-        <div class="kv-grid">
-          <div class="kv"><span>客户端版本</span><strong id="about-version">v1.1</strong></div>
-          <div class="kv"><span>当前模式</span><strong id="about-mode">—</strong></div>
-          <div class="kv"><span>Python 运行时</span><strong id="about-python" class="mono">—</strong></div>
-          <div class="kv"><span>监听地址</span><strong id="about-url" class="mono">—</strong></div>
-        </div>
-        <div class="doc-actions">
-          <button class="btn btn-ghost" data-open="readme">打开 README</button>
-          <button class="btn btn-ghost" data-open="arch">打开架构文档</button>
-          <button class="btn btn-ghost" data-open="config">打开配置目录</button>
-          <button class="btn btn-ghost" data-open="logs">打开日志目录</button>
-        </div>
-      </div>
-
-      <div class="panel form-panel">
-        <div class="panel-head"><h2>运行链路</h2><p>GUI 是薄壳：只负责起停与展示，核心逻辑仍在 main.py 的 7 阶段主循环里。</p></div>
-        <ol class="flow">
-          <li><b>界面层</b>：本地 HTTP 服务（127.0.0.1 随机端口）+ Edge app 独立窗口，无地址栏。</li>
-          <li><b>托管层</b>：<code>python -u main.py --mode &lt;选中模式&gt;</code> 作为子进程运行，stdout 实时转发到日志面板。</li>
-          <li><b>核心层</b>：v1.0.1 已验证的探索 / 战斗 / 进碑逻辑与四碑冷却计时器，本次未改动。</li>
-          <li><b>停机层</b>：优雅停止写 <code>STOP.txt</code>（0.2s 响应），关窗 6 秒无心跳自动停机，退出后清掉 STOP.txt。</li>
-        </ol>
-        <div class="reserved" id="about-reserved"></div>
-      </div>
-    </section>
-  </main>
-</div>
-
-<div class="modal" id="modal-monument" hidden>
-  <div class="modal-card">
-    <h3>选择要单碑测试的纪念碑</h3>
-    <p class="dim">需要 MuMu 已启动、游戏停在大地图。只开启该碑后立即退出，不进入 12 层挂机。</p>
-    <div class="modal-list" id="modal-list"></div>
-    <div class="modal-foot">
-      <button class="btn btn-ghost" data-close="1">取消</button>
-    </div>
+    <span id="badge-conn" role="status">正在连接</span>
   </div>
-</div>
-
-<div class="toasts" id="toasts"></div>
-<script src="/static/app.js"></script>
+</header>
+<main class="wrap">
+  <section class="page is-active" id="page-home" aria-label="主控台">
+    <div class="controls">
+      <div class="mode">
+        <h1 id="mode-title">活动纪念碑</h1>
+        <select id="mode-select" aria-label="玩法模式"></select>
+      </div>
+      <div class="actions">
+        <div class="runtime"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#clock"/></svg><span id="badge-run">空闲</span><time id="elapsed"></time></div>
+        <button class="primary" id="btn-start" disabled><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#play"/></svg>开始挂机</button>
+        <button id="btn-stop" title="等当前操作结束后安全停止" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#stop"/></svg>停止挂机</button>
+        <div class="more">
+          <button id="btn-more" class="square" aria-label="更多操作" title="更多操作" aria-controls="menu" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#more"/></svg></button>
+          <div id="menu" hidden>
+            <button id="btn-open-once"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#route"/></svg>单碑测试</button>
+            <button id="btn-test"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#check"/></svg>运行自检</button>
+            <button id="btn-kill"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#stop"/></svg>强制终止</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <section class="panel progress" aria-label="纪念碑进度">
+      <div class="bar">
+        <h2 id="round-id">本轮进度</h2><span id="round-phase"></span>
+        <div class="stats">已开启 <b id="opened">—</b><span>跳过 <b id="skipped">—</b></span>
+          <span>已通关 <b id="cleared">—</b></span><div id="segments" aria-hidden="true"></div>
+        </div>
+      </div>
+      <div class="scroll-table">
+        <table aria-label="各纪念碑的进度和冷却时间">
+          <thead><tr><th>纪念碑</th><th>当前状态</th><th>本轮路线</th><th>开启时间</th><th>冷却剩余</th><th>本次通关</th><th>累计通关</th></tr></thead>
+          <tbody id="monument-grid"></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="panel logs" aria-label="运行日志">
+      <div class="bar">
+        <h2>运行日志</h2>
+        <div class="filters" role="group" aria-label="日志内容">
+          <button id="brief" aria-pressed="true">精简</button><button id="full" aria-pressed="false">全部</button>
+        </div>
+        <label class="switch"><input type="checkbox" id="autoscroll" checked>自动滚动</label>
+        <button class="square" id="btn-logs" title="打开日志目录" aria-label="打开日志目录"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"/></svg></button>
+        <button class="square" id="btn-clear" title="清空显示，保留日志文件" aria-label="清空显示"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#clear"/></svg></button>
+      </div>
+      <div id="log-body" tabindex="0" aria-label="日志内容"><div class="empty"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#logs"/></svg>等待任务开始</div></div>
+    </section>
+  </section>
+  <section class="page" id="page-settings" aria-label="参数设置">
+    <form id="settings-form" autocomplete="off">
+      <div class="heading"><h1>参数设置</h1><span>保存后，下次启动任务时生效</span></div>
+      <div class="columns">
+        <fieldset class="panel">
+          <h2><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#route"/></svg>挂机偏好</h2>
+          <label>默认模式<select id="f-mode"></select></label>
+          <label>技能关键词<input type="text" id="f-skill-keyword" placeholder="例如 堡垒"></label>
+          <label>宝箱优先级<input type="text" id="f-chest-priority" placeholder="钥匙，欧币，材料"></label>
+          <p>越靠前越优先，用逗号分隔。</p>
+        </fieldset>
+        <fieldset class="panel">
+          <h2><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#device"/></svg>模拟器连接</h2>
+          <div class="device">
+            <label>连接地址<input type="text" id="f-address" placeholder="127.0.0.1:16384" spellcheck="false"></label>
+            <label>模拟器序号<input type="number" id="f-mumu-index" min="0" max="20" step="1"></label>
+          </div>
+          <label class="switch">自动探测连接地址<input type="checkbox" id="f-auto-detect"></label>
+          <label class="switch">MuMu 极速截图<input type="checkbox" id="f-mumu-extras"></label>
+          <details>
+            <summary>手动指定程序路径</summary>
+            <label>ADB 路径<input type="text" id="f-adb-path" placeholder="留空自动探测" spellcheck="false"></label>
+            <label>MuMu 管理器路径<input type="text" id="f-mumu-manager" placeholder="留空自动探测" spellcheck="false"></label>
+          </details>
+        </fieldset>
+      </div>
+      <footer>
+        <button type="button" id="btn-reload-config">重新读取</button>
+        <button class="primary" type="submit" id="btn-save-config" disabled>保存设置</button>
+      </footer>
+    </form>
+  </section>
+  <section class="page" id="page-about" aria-label="关于">
+    <div class="heading"><img src="/static/mark.svg" alt=""><h1>MaaAethric</h1><span id="about-version"></span></div>
+    <div class="panel about">
+      <h2>运行信息</h2>
+      <dl>
+        <dt>当前模式</dt><dd id="about-mode"></dd>
+        <dt>运行环境</dt><dd id="about-python"></dd>
+        <dt>本地服务</dt><dd id="about-url"></dd>
+      </dl>
+      <h2>文档与文件</h2>
+      <div class="links">
+        <button data-open="readme">使用说明</button>
+        <button data-open="arch">架构文档</button>
+        <button data-open="config"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"/></svg>配置目录</button>
+        <button data-open="logs"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"/></svg>日志目录</button>
+      </div>
+    </div>
+  </section>
+</main>
+<dialog id="modal-monument" aria-labelledby="modal-title">
+  <div class="bar"><h2 id="modal-title">单碑测试</h2>
+  <button class="square" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#close"/></svg></button></div>
+  <p>点击纪念碑就会开始测试，可能消耗钥匙并进入冷却。</p>
+  <div id="modal-list"></div>
+</dialog>
+<div id="toasts" role="status"></div>
 </body>
 </html>
