@@ -582,7 +582,7 @@ class TravelToMonumentAct(CustomAction):
             if row is not None:
                 text, box = row
                 name_y = box[1] + box[3] / 2
-                if self.hub.is_live:
+                if self.hub.session.is_live:
                     imwrite_utf8(self.hub.project_root / "logs" / "smoke" / f"live_drawer_{short_kw}.png", img)
                 # 冷却时间可能是一整框「1 小时 50 分钟」，也可能被 OCR 拆成「1 小时」+「50 分钟」两框，
                 # 整点冷却（「2 小时」）更是连「分」字都没有，所以按行收集再按 x 拼接后统一解析。
@@ -607,7 +607,7 @@ class TravelToMonumentAct(CustomAction):
         text, box, cd = row
         if not drawer_row_is_ready(cd):
             print(f"[Drawer] {text} 冷却显示 {cd} 分钟（>=2 视为冷却中），本次跳过")
-            self.hub.drawer_cooldown_hit = True
+            self.hub.session.drawer_cooldown_hit = True
             if cd:
                 self.hub.state.sync_remaining_from_game(monument_name, float(cd) * 60.0)
             ctrl.post_click(*DRAWER_CLOSE_PT).wait()
@@ -664,7 +664,7 @@ class TravelToMonumentAct(CustomAction):
             score, loc, hit_scale = match_map_template(
                 img, tpl, scales=MAP_MATCH_SCALES + (0.4, 0.5, 0.6, 2.0, 2.5, 3.0, 4.0)
             )
-            if self.hub.is_live:
+            if self.hub.session.is_live:
                 imwrite_utf8(self.hub.project_root / "logs" / "smoke" / f"live_map_{meta['template']}", img)
             if score >= MAP_MATCH_THRESHOLD:
                 dx, dy = scale_click_offset(meta.get("click_offset") or (0, 0), hit_scale)
@@ -898,7 +898,7 @@ class TravelToMonumentAct(CustomAction):
 
             lp_dur = max(1850, self.hub.open_long_press_ms)
             print(f"[Travel] 已弹出「旅行至此」({btn_pt[0]},{btn_pt[1]}, score={b_val:.3f})，执行长按 {lp_dur}ms...")
-            if self.hub.is_live:
+            if self.hub.session.is_live:
                 save_image_unicode(
                     self.hub.project_root
                     / "logs"
@@ -993,10 +993,10 @@ class TravelToMonumentAct(CustomAction):
 
         # ITEM-009 主路径：左侧地点抽屉一键直达（点碑名 → 地图跳到碑前 → 石门下方点「旅行至此」）
         pin_launched_via_drawer = False
-        self.hub.drawer_cooldown_hit = False
+        self.hub.session.drawer_cooldown_hit = False
         for drawer_try in range(2):
             if not self._jump_via_drawer(context, ctrl, monument_name):
-                if self.hub.drawer_cooldown_hit:
+                if self.hub.session.drawer_cooldown_hit:
                     # 抽屉明说这碑还在冷却：直接放弃本次进碑，别再拿 8x12 栅格扫描白烧 2~4 分钟
                     print(
                         f"[Travel] {monument_name} 抽屉显示冷却中，本次不进图，直接回大地图等下一轮。"
@@ -1243,10 +1243,10 @@ class TravelToMonumentAct(CustomAction):
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         param = parse_json_param(argv.custom_action_param)
-        monument_name = param.get("monument") or self.hub.target_monument_to_open
+        monument_name = param.get("monument") or self.hub.session.target_monument_to_open
         if not monument_name:
             monument_name = self.hub.monument_order[0]
-        self.hub.target_monument_to_open = monument_name
+        self.hub.session.target_monument_to_open = monument_name
         return self.travel_to(context, monument_name)
 
 
@@ -1317,10 +1317,8 @@ class EnterDailySlotAct(CustomAction):
         # 二次物理硬断言：绝不允许点击 x < 525（红色「移除」在 x≈375~508）
         assert cx >= 525, f"安全断言拦截：禁止点击 x={cx} (<525)"
 
-        if chosen_monument:
-            self.hub.state.set_current_monument(chosen_monument)
-        self.hub.forget_floor_context()
-        self.hub.reset_battle_state()
+        self.hub.state.set_current_monument(chosen_monument)
+        self.hub.begin_monument()
 
         print(f"[DailySlot] 点击槽位绿色「继续」({cx}, {cy}), 目标纪念碑={chosen_monument}")
         ctrl.post_click(cx, cy).wait()

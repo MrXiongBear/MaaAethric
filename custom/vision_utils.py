@@ -11,6 +11,7 @@
 """
 
 from __future__ import annotations
+from custom.rules import LEAVE_YES_ROI
 
 from collections import deque
 import re
@@ -75,7 +76,7 @@ MINIMAP_CLOSE_MIN_SCORE = 0.75
 
 # 「离开纪念碑」二次确认框的绿色「确认」按钮模板（实机标定，非该弹窗命中 ≤0.32）
 LEAVE_CONFIRM_TEMPLATE = "leave_confirm_yes.png"
-LEAVE_CONFIRM_ROI: tuple[int, int, int, int] = (380, 640, 240, 160)
+LEAVE_CONFIRM_ROI = LEAVE_YES_ROI
 LEAVE_CONFIRM_MIN_SCORE = 0.70
 
 # 房间内位移校验阈值（实机标定：真实跨格 mask_ratio≈0.53~0.74 / 撞墙静止≈0.014~0.029）

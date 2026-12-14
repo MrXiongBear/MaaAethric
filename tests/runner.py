@@ -13,6 +13,7 @@ from tests.entry import run_test_008, run_test_009, run_test_010, run_test_012
 from tests.guardrails import run_test_004, run_test_fix11_speed
 from tests.navigation import run_test_nav, run_test_platform_graph
 from tests.regressions import run_test_013
+from tests.settlement import run_settlement
 
 
 def run_test_gui() -> None:
@@ -71,6 +72,7 @@ def run_selected(args, config):
         ran_any_test = True
     if args.test_013 or args.test_all:
         run_test_013(config)
+        run_settlement(config)
         ran_any_test = True
     if args.test_gui or args.test_all:
         run_test_gui()

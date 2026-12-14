@@ -39,6 +39,7 @@ class MockScreenshotController(CustomController):
         self._cursor: int = 0
         self.events: list[RecordedEvent] = []
         self.on_click_hook: Optional[Callable[[int, int], Optional[np.ndarray]]] = None
+        self.after_long_press: Optional[np.ndarray] = None
 
     def get_features(self) -> int:
         # 使用直接 click / swipe 回调而非拆分为 touch_down/up，方便精确捕获点击与长按时长
@@ -97,6 +98,9 @@ class MockScreenshotController(CustomController):
                 duration=int(duration),
             )
         )
+        if is_lp and self.after_long_press is not None:
+            self.set_image(self.after_long_press)
+            self.after_long_press = None
         return True
 
     def touch_down(self, contact: int, x: int, y: int, pressure: int) -> bool:

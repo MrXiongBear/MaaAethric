@@ -4,6 +4,8 @@ from __future__ import annotations
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 from maa.resource import Resource
+from custom.rules import ROOM_WORD, COMPLETE_WORD
+from custom.floor_explore import ResultTitleReco
 from custom.combat import (
     CombatCastFortressAct,
     CombatDefeatSkipAct,
@@ -25,7 +27,6 @@ from custom.floor_explore import (
     LeaveCompletedMonumentAct,
     MinimapMonsterReco,
     MonsterTagReco,
-    ROOM_COMPLETE_CONTINUE_FALLBACK,
     ROOM_COMPLETE_CONTINUE_ROI,
     ROOM_COMPLETE_TITLE_ROI,
     ROOM_SETTLED_HINTS,
@@ -145,6 +146,8 @@ from custom.screen_state import (
 def register_all_custom_components(resource: Resource, hub: RuntimeHub) -> None:
     """将全部自定义识别器与自定义动作注册至 MaaFramework Resource。"""
     recognitions: dict[str, CustomRecognition] = {
+        "MonumentTitleReco": ResultTitleReco(COMPLETE_WORD),
+        "RoomTitleReco": ResultTitleReco(ROOM_WORD),
         "SummonCountReco": SummonCountReco(hub),
         "ChestPriorityReco": ChestPriorityReco(hub),
         "MinimapMonsterReco": MinimapMonsterReco(hub),

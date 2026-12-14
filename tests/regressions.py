@@ -99,14 +99,14 @@ def run_test_013(config: dict[str, Any]) -> bool:
         ("基准面板", hi_modal, 800, 850),
         ("整体下移 84px 面板", low_modal, 890, 930),
     ]:
-        # 进门面板用来定卡片落点；点中卡片后画面切到房间（判定进塔成功）
+        # 点卡后面板仍在，只有长按后才换房间，防止旧测试依赖盲按。
         mock_ctrl.set_image(sample)
-        mock_ctrl.on_click_hook = lambda x, y: room_img
+        mock_ctrl.after_long_press = room_img
         mock_ctrl.clear_events()
         ok_m, _ = run_task_interruptible(
             tasker, hub, "SelectEventCardAndLongPress", {"SelectEventCardAndLongPress": {"next": []}}
         )
-        mock_ctrl.on_click_hook = None
+        assert mock_ctrl.after_long_press is None
         clicks = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
         hit = [c for c in clicks if lo <= c[1] <= hi]
         lps = [e for e in mock_ctrl.events if e.kind == "long_press"]
@@ -135,7 +135,7 @@ def run_test_013(config: dict[str, Any]) -> bool:
     overworld_img = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 121550.png")))
     mock_ctrl.set_image_sequence([room_img, mixed, overworld_img])
     mock_ctrl.clear_events()
-    hub.fatal_reason = ""
+    hub.session.fatal_reason = ""
     assert exit_monument_room(mock_ctrl, hub, max_tries=1, ocr_items=ocr_fn) is True
     clicks = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
     assert clicks[0] == (53, 148), clicks
@@ -157,25 +157,25 @@ def run_test_013(config: dict[str, Any]) -> bool:
     # [7] 连试 3 次仍退不出去 -> 保存现场截图 + 写停机原因（绝不回 Phase 7 无限空转）
     mock_ctrl.set_image_sequence([mixed] * 8)
     mock_ctrl.clear_events()
-    hub.fatal_reason = ""
+    hub.session.fatal_reason = ""
     fatal_png = hub.project_root / "logs" / "smoke" / "leave_room_failed.png"
     assert exit_monument_room_or_abort(mock_ctrl, hub, max_tries=1, ocr_items=ocr_fn) is False
-    assert hub.fatal_reason, "退塔失败必须写出停机原因"
+    assert hub.session.fatal_reason, "退塔失败必须写出停机原因"
     assert fatal_png.exists(), "退塔失败必须落盘现场截图"
-    print(f"  [7] 退塔熔断停机: 现场截图已落盘 + 停机原因「{hub.fatal_reason[:28]}…」[PASS]")
-    hub.fatal_reason = ""
+    print(f"  [7] 退塔熔断停机: 现场截图已落盘 + 停机原因「{hub.session.fatal_reason[:28]}…」[PASS]")
+    hub.session.fatal_reason = ""
 
     # [8] 弹窗动画竞态：前 2 帧空白 / 只有标题动画中，第 3 帧才渲染出完整双卡面板
     blank_frame = np.zeros_like(hi_modal)
     title_only = hi_modal.copy()
     title_only[620:, :] = 0  # 只剩顶部「大纪念碑」标题，下半截活动卡与按钮还没画出来
     mock_ctrl.set_image_sequence([blank_frame, title_only, hi_modal, hi_modal])
-    mock_ctrl.on_click_hook = lambda x, y: room_img
+    mock_ctrl.after_long_press = room_img
     mock_ctrl.clear_events()
     ok_w, _ = run_task_interruptible(
         tasker, hub, "SelectEventCardAndLongPress", {"SelectEventCardAndLongPress": {"next": []}}
     )
-    mock_ctrl.on_click_hook = None
+    assert mock_ctrl.after_long_press is None
     click_w = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
     assert ok_w, f"弹窗动画未播完就被抢跑判失败: {click_w}"
     assert any(800 <= y <= 850 for _x, y in click_w), f"没等到完整面板再点下卡: {click_w}"
@@ -287,8 +287,8 @@ def run_test_013(config: dict[str, Any]) -> bool:
 
     # [14] 只有真正的通关页才触发 HandleMonumentComplete；退塔确认框不许误判成已通关
     saved_round = json.loads(json.dumps(hub.state.round_state))
-    hub.last_floor_num = 12
-    hub.total_floors = 12
+    hub.floor.last_floor_num = 12
+    hub.floor.total_floors = 12
     hub.state.round_state["completed_monuments"] = []
     hub.state.round_state["total_clear_counts"] = {}
     hub.state.round_state["session_clear_counts"] = {}
@@ -336,14 +336,14 @@ def run_test_013(config: dict[str, Any]) -> bool:
     print("  [16] 选箱等待中变为结算页，取消所有后续点击 [PASS]")
 
     hub.sync_floor(7, 12)
-    hub.navigator.current_platform_id = 2
+    hub.floor.navigator.current_platform_id = 2
     for _ in range(2):
         hub.note_tag_point_miss(328, 523)
     assert hub.tag_point_blacklisted(328, 523)
     assert not hub.tag_point_blacklisted(328, 382)
-    hub.navigator.current_platform_id = 3
+    hub.floor.navigator.current_platform_id = 3
     assert not hub.tag_point_blacklisted(328, 523)
-    hub.navigator.current_platform_id = 2
+    hub.floor.navigator.current_platform_id = 2
     guard = read_image_unicode(sample_path("guard_20261213.png"))
     mock_ctrl.clear_events()
     mock_ctrl.set_image_sequence([guard, new_confirm, overworld_img])
@@ -353,7 +353,7 @@ def run_test_013(config: dict[str, Any]) -> bool:
             SimpleNamespace(), mock_ctrl, guard
         )
     assert [(ev.x, ev.y) for ev in mock_ctrl.events] == [(53, 148), hit["pos"]]
-    assert not hub.fatal_reason and "瓦肯纪念碑" in hub.state.round_state["failed_monuments"]
+    assert not hub.session.fatal_reason and "瓦肯纪念碑" in hub.state.round_state["failed_monuments"]
     print("  [17] 第七层误点仅屏蔽同台同位置，退塔两次点击后退出探索 [PASS]")
     print("========== [TEST-013] 全部断言通过！ ==========")
     return True

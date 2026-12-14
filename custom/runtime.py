@@ -6,6 +6,7 @@ import numpy as np
 import random
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from maa.context import Context
 from maa.controller import Controller
 from maa.pipeline import JOCR, JRecognitionType
@@ -15,6 +16,59 @@ from custom.floor_navigator import FloorNavigator
 from custom.rules import EVENT_MONUMENT_FLOORS, PRESS_TO_FIGHT_SUPPRESS_SEC
 from custom.state_manager import StateManager
 from custom.vision_utils import detect_background_shift, ensure_720p
+
+
+@dataclass(slots=True)
+class BattleContext:
+    in_battle_verified: bool = False
+    battle_turn1_checked: bool = False
+    verified_summon_count: int = -1
+    skill_cached_box: Optional[tuple[int, int, int, int]] = None
+    reroll_count: int = 0
+    press_to_fight_not_ready_streak: int = 0
+    press_to_fight_suppressed_until: float = 0.0
+    press_to_fight_suppress_sec: float = PRESS_TO_FIGHT_SUPPRESS_SEC
+
+
+@dataclass(slots=True)
+class SessionContext:
+    is_live: bool = True
+    target_monument_to_open: Optional[str] = None
+    card_select_offset_px: int = 0
+    drawer_cooldown_hit: bool = False
+    stop_requested: bool = False
+    fatal_reason: str = ""
+    completed: str | None = None
+    defeated: str | None = None
+
+
+@dataclass(slots=True)
+class FloorContext:
+    opens_without_progress: int = 0
+    minimap_opens_this_floor: int = 0
+    navigator: FloorNavigator = field(default_factory=FloorNavigator)
+    last_floor_num: int = 0
+    floor_reading_value: int = 0
+    floor_reading_frames: int = 0
+    floor_reading_since: float = 0.0
+    total_floors: int = EVENT_MONUMENT_FLOORS
+    ignored_tag_points: dict[tuple[object, int, int], int] = field(default_factory=dict)
+    minimap_failures: int = 0
+    nav_priority: Optional[list[str]] = None
+    last_success_dir: Optional[str] = None
+    steps_since_battle: int = 0
+    relocalize_pending: bool = True
+    post_battle_check_pending: bool = False
+    minimap_frame_seq: int = 0
+    floor_step_overflow_handled: bool = False
+    stagnant_relocalize_count: int = 0
+    platform_no_path_count: int = 0
+    floor_step_warned: bool = False
+    prev_step_frame: Optional[np.ndarray] = None
+    prev_step_dir: Optional[str] = None
+    recent_step_frames: deque[tuple[np.ndarray, str]] = field(default_factory=lambda: deque(maxlen=6))
+    floor_enter_ts: float = field(default_factory=time.time)
+    wait_stats: dict[str, float] = field(default_factory=dict)
 
 
 class RuntimeHub:
@@ -71,8 +125,6 @@ class RuntimeHub:
         # 单层小地图开图计数：连续多少次开图既没击杀也没有效位移（这才是卡死信号，总数只做兜底）
         self.max_opens_without_progress: int = int(exp_cfg.get("max_opens_without_progress", 6))
         self.hard_minimap_opens_per_floor: int = int(exp_cfg.get("hard_minimap_opens_per_floor", 40))
-        self.opens_without_progress: int = 0
-        self.minimap_opens_this_floor: int = 0
         self.max_blocked_streak: int = int(exp_cfg.get("max_blocked_streak", 3))
         self.max_stagnant_steps: int = int(exp_cfg.get("max_stagnant_steps", 15))
         self.chest_ui_settle_ms: int = int(exp_cfg.get("chest_ui_settle_ms", 950))
@@ -99,81 +151,25 @@ class RuntimeHub:
             four_paths=self.four_paths,
             expected_floors=self.expected_floors,
         )
-        self.navigator = FloorNavigator()
-
-        # 实机 / 离线 Mock 控制器标记：由 build_maa_engine 在绑定后写入
-        self.is_live: bool = True
-
-        # 战斗与楼层瞬态
-        self.in_battle_verified: bool = False
-        self.battle_turn1_checked: bool = False
-        # SPEED-1：本场唯一一次权威召唤物计数 + 「堡垒」按钮缓存坐标（后续回合直达，不再 OCR/数血条）
-        self.verified_summon_count: int = -1
-        self.skill_cached_box: Optional[tuple[int, int, int, int]] = None
-        self.reroll_count: int = 0
-        self.last_floor_num: int = 0
-        # 大跨度跳层防抖记忆：同一楼层读数连续出现的帧数与首次出现时间（v1.1.1）
-        self.floor_reading_value: int = 0
-        self.floor_reading_frames: int = 0
-        self.floor_reading_since: float = 0.0
-        self.total_floors: int = int(mode_cfg.get("expected_floors", EVENT_MONUMENT_FLOORS))
-        self.target_monument_to_open: Optional[str] = None
-        # 同一屏幕坐标被当成怪物标签点过却进不了战斗的次数（半径 24px 容差内累计 ≥2 即本层拉黑，
-        # 防止「X生命药水」这类物品名被反复误点）
-        self.ignored_tag_points: dict[tuple[object, int, int], int] = {}
-        self.minimap_failures = 0
-        # 小地图导航仪：朝最近绿边怪推进的动态方向优先级（None = 尚未定位）
-        self.nav_priority: Optional[list[str]] = None
-        self.last_success_dir: Optional[str] = None
-        self.steps_since_battle: int = 0
-        self.relocalize_pending: bool = True
-        # 战后及时核图：刚打完怪、视野内已无合法怪标签时，直接开一次小地图核对残怪数，
-        # 而不是先在房间里左右横跳等 steps_since_battle 涨到阈值（009 第 2 条）
-        self.post_battle_check_pending: bool = False
-        # 实机小地图原始帧转储序号：带绿边怪的帧按层落盘，供聚类半径回归量测
-        self.minimap_frame_seq: int = 0
-        # 长按进战：连续「技能栏未就绪」次数与熔断抑制截止时间戳（010）
-        self.press_to_fight_not_ready_streak: int = 0
-        self.press_to_fight_suppressed_until: float = 0.0
-        # 熔断抑制时长按「8s → 16s → 32s → 60s」递进，避免卡在同一个确认页反复长按
-        self.press_to_fight_suppress_sec: float = PRESS_TO_FIGHT_SUPPRESS_SEC
-        # 长按后等技能栏的上限（秒）；离线 mock 下 wait_for_combat_panel 会立即返回
+        self.session = SessionContext()
+        self.battle = BattleContext()
+        self.floor = FloorContext(total_floors=self.expected_floors)
         self.press_to_fight_wait_s: float = 2.2
-        # 双选项面板卡片落点的额外下移量（开启失败重试时由主循环临时设置）
-        self.card_select_offset_px: int = 0
-        # 本次旅行是否被抽屉判为「冷却中」（用于跳过 8x12 栅格扫描兜底）
-        self.drawer_cooldown_hit: bool = False
-        self.floor_step_overflow_handled: bool = False
-        self.stagnant_relocalize_count: int = 0
-        # 石台 BFS 连续给不出方向的次数（>=3 时退化为格子级探索，避免开图死循环）
-        self.platform_no_path_count: int = 0
-        self.floor_step_warned: bool = False
-        # 幻影回弹检测：记录两步前的画面与最近 6 步帧序列，用于识别相机边界钳制回弹
-        self.prev_step_frame: Optional[np.ndarray] = None
-        self.prev_step_dir: Optional[str] = None
-        self.recent_step_frames: deque[tuple[np.ndarray, str]] = deque(maxlen=6)
-        self.floor_enter_ts: float = time.time()
-        # 提速实测：按层累计各类等待耗时（供 FloorSummary 输出提速前后对比）
-        self.wait_stats: dict[str, float] = {}
-        # 紧急中断控制（Ctrl+C 或根目录 STOP.txt）
-        self.stop_requested: bool = False
         self.stop_file: Path = self.project_root / "STOP.txt"
-        # 不可恢复的硬错误原因（退塔失败等）：主循环检测到即以非零码安全停机，绝不继续下一轮空转
-        self.fatal_reason: str = ""
 
     def should_stop(self) -> bool:
         """检查是否收到 Ctrl+C 中断请求或根目录存在 STOP.txt 停机文件。"""
-        if self.stop_requested:
+        if self.session.stop_requested:
             return True
         if self.stop_file.exists():
-            self.stop_requested = True
+            self.session.stop_requested = True
             return True
         return False
 
     def mark_fatal(self, reason: str) -> None:
         """记录不可恢复的停机原因（只保留第一条，主循环据此安全停机）。"""
-        if not self.fatal_reason:
-            self.fatal_reason = str(reason)
+        if not self.session.fatal_reason:
+            self.session.fatal_reason = str(reason)
 
     def sleep(self, seconds: float) -> bool:
         """可中断睡眠：每 0.15s 轮询一次停机信号，若需停机立刻返回 False。"""
@@ -187,7 +183,7 @@ class RuntimeHub:
 
     def add_wait(self, kind: str, seconds: float) -> None:
         """累计某一类等待耗时（步进/开图/进战/选箱），供 FloorSummary 输出实测提速数据。"""
-        self.wait_stats[kind] = self.wait_stats.get(kind, 0.0) + max(0.0, float(seconds))
+        self.floor.wait_stats[kind] = self.floor.wait_stats.get(kind, 0.0) + max(0.0, float(seconds))
 
     def jitter_step_delay(self) -> None:
         """步骤间 20~80ms 的轻微随机微抖动，打散完全固定的点击节奏（不影响提速目标）。"""
@@ -196,7 +192,7 @@ class RuntimeHub:
             self.sleep(_JITTER_RNG.uniform(lo, hi) / 1000.0)
 
     def _tag_location(self):
-        nav = self.navigator
+        nav = self.floor.navigator
         return nav.current_platform_id if nav.current_platform_id is not None else nav.pos
 
     def tag_point_blacklisted(self, x: int, y: int, radius: int = 24) -> bool:
@@ -205,14 +201,14 @@ class RuntimeHub:
         total = 0
         for gx in (bx - 1, bx, bx + 1):
             for gy in (by - 1, by, by + 1):
-                total += self.ignored_tag_points.get((self._tag_location(), gx, gy), 0)
+                total += self.floor.ignored_tag_points.get((self._tag_location(), gx, gy), 0)
         return total >= 2
 
     def note_tag_point_miss(self, x: int, y: int, radius: int = 24) -> int:
         """记录一次「点这个坐标的标签没进战」，返回该点位累计次数。"""
         key = (self._tag_location(), int(x) // radius, int(y) // radius)
-        self.ignored_tag_points[key] = self.ignored_tag_points.get(key, 0) + 1
-        return self.ignored_tag_points[key]
+        self.floor.ignored_tag_points[key] = self.floor.ignored_tag_points.get(key, 0) + 1
+        return self.floor.ignored_tag_points[key]
 
     def apply_interaction_jitter(self, live: bool) -> None:
         """实机才启用点击/长按/步进抖动；离线单测保持零抖动，坐标断言不受随机影响。"""
@@ -225,76 +221,57 @@ class RuntimeHub:
         )
 
     def format_wait_stats(self) -> str:
-        if not self.wait_stats:
+        if not self.floor.wait_stats:
             return "无等待统计"
-        return " / ".join(f"{k}={v:.1f}s" for k, v in self.wait_stats.items())
+        return " / ".join(f"{k}={v:.1f}s" for k, v in self.floor.wait_stats.items())
 
     def on_battle_escaped(self) -> None:
         """单次逃跑重进同一怪物时仅重置局内验证标记，保留 reroll_count 累加计数。"""
-        self.in_battle_verified = False
-        self.battle_turn1_checked = False
+        self.battle.in_battle_verified = False
+        self.battle.battle_turn1_checked = False
 
     def reset_battle_state(self) -> None:
         """战斗胜利、切换新格/新楼层或跳过纪念碑时彻底清零战斗与重随计数。"""
-        self.in_battle_verified = False
-        self.battle_turn1_checked = False
-        self.verified_summon_count = -1
-        self.reroll_count = 0
-        self.press_to_fight_not_ready_streak = 0
-        self.press_to_fight_suppress_sec = PRESS_TO_FIGHT_SUPPRESS_SEC
+        self.battle = BattleContext()
 
     def sync_floor(self, cur_floor: int, total_floors: int = 12) -> None:
-        self.total_floors = total_floors
-        if cur_floor != self.last_floor_num:
+        self.floor.total_floors = total_floors
+        if cur_floor != self.floor.last_floor_num:
             now_ts = time.time()
-            if self.last_floor_num > 0:
-                elapsed = max(0.0, now_ts - self.floor_enter_ts)
+            if self.floor.last_floor_num > 0:
+                elapsed = max(0.0, now_ts - self.floor.floor_enter_ts)
                 print(
-                    f"[FloorSummary] 房间 {self.last_floor_num} OF {total_floors} 结束 -> "
-                    f"本层实际移动步数={self.navigator.steps_taken} 步 | "
-                    f"小地图定位={self.navigator.relocalizations} 次 | 用时={elapsed:.1f}s | "
+                    f"[FloorSummary] 房间 {self.floor.last_floor_num} OF {total_floors} 结束 -> "
+                    f"本层实际移动步数={self.floor.navigator.steps_taken} 步 | "
+                    f"小地图定位={self.floor.navigator.relocalizations} 次 | 用时={elapsed:.1f}s | "
                     f"分项等待={self.format_wait_stats()}"
                 )
             print(f"[Floor] 检测到进入新楼层: 房间 {cur_floor} OF {total_floors}")
-            self.last_floor_num = cur_floor
-            self.floor_enter_ts = now_ts
-            self.navigator.reset(cur_floor)
-            self.minimap_failures = 0
-            self.nav_priority = None
-            self.last_success_dir = None
-            self.steps_since_battle = 0
-            self.relocalize_pending = True
-            self.post_battle_check_pending = False
-            self.floor_step_overflow_handled = False
-            self.stagnant_relocalize_count = 0
-            self.platform_no_path_count = 0
-            self.floor_step_warned = False
-            self.minimap_opens_this_floor = 0
-            self.opens_without_progress = 0
-            self.ignored_tag_points.clear()
-            self.prev_step_frame = None
-            self.prev_step_dir = None
-            self.recent_step_frames.clear()
+            self.floor = FloorContext(last_floor_num=cur_floor, total_floors=total_floors, floor_enter_ts=now_ts)
+            self.floor.navigator.reset(cur_floor)
             self.reset_battle_state()
-            self.wait_stats = {}
 
     def note_floor_reading(self, raw_floor: int) -> tuple[int, float]:
         """记录本帧原始楼层读数，返回（同一读数连续出现的帧数含本帧, 已持续秒数）。"""
         now = time.time()
-        if int(raw_floor) != self.floor_reading_value:
-            self.floor_reading_value = int(raw_floor)
-            self.floor_reading_frames = 1
-            self.floor_reading_since = now
+        if int(raw_floor) != self.floor.floor_reading_value:
+            self.floor.floor_reading_value = int(raw_floor)
+            self.floor.floor_reading_frames = 1
+            self.floor.floor_reading_since = now
         else:
-            self.floor_reading_frames += 1
-        return self.floor_reading_frames, max(0.0, now - self.floor_reading_since)
+            self.floor.floor_reading_frames += 1
+        return self.floor.floor_reading_frames, max(0.0, now - self.floor.floor_reading_since)
+
+    def begin_monument(self) -> None:
+        self.session.completed = None
+        self.session.defeated = None
+        self.forget_floor_context()
 
     def forget_floor_context(self) -> None:
         """退塔/开启新碑/翻车时清掉上一座碑的楼层记忆，防止跨碑残留把新碑锁在高层。"""
-        self.last_floor_num = 0
-        self.floor_reading_value = 0
-        self.floor_reading_frames = 0
-        self.floor_reading_since = 0.0
+        self.floor = FloorContext(total_floors=self.expected_floors)
+        self.reset_battle_state()
+
 
 
 # ==================== 控制器与 OCR 辅助工具 ====================
@@ -429,7 +406,7 @@ def wait_scene_steady(
     上限刻意压在 0.85s（旧实现固定等待 0.82s），保证任何情况下都不比旧版更慢，
     只是把「镜头早已停住」的常见情形提前到 0.30s 左右返回。
     """
-    if not hub.is_live:
+    if not hub.session.is_live:
         return ensure_720p(ctrl.post_screencap().wait().get())
     t0 = time.time()
     prev = before_img
@@ -461,7 +438,7 @@ def wait_until(
     img = ensure_720p(ctrl.post_screencap().wait().get())
     if predicate(img):
         return True, img
-    if not hub.is_live:
+    if not hub.session.is_live:
         return False, img
     while time.time() - t0 < max_wait:
         if not hub.sleep(interval):

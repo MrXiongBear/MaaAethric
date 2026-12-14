@@ -1,5 +1,7 @@
 """活动卡定位、进碑和计时。"""
 from __future__ import annotations
+from custom.modals import button_point
+from custom.rules import CARD_ENTER_ROI, CARD_TITLE_ROI, CARD_ABOVE_ENTER, DOUBLE_CARD_COLOR_ROI
 
 import cv2
 import numpy as np
@@ -31,13 +33,9 @@ def apply_card_select_offset(card_y: int, attempt: int = 0, offset_px: int = 0) 
 LOWER_CARD_TEXT_KEYWORDS: tuple[str, ...] = ("SCRUUG", "FROSTFALLEN", "CHAPTER")
 
 
-LOWER_CARD_TEXT_ROI: tuple[int, int, int, int] = (110, 430, 580, 620)
-
-
-ENTER_BTN_ROI: tuple[int, int, int, int] = (100, 700, 605, 480)
-
-
-LOWER_CARD_ABOVE_ENTER_BTN_PX: int = 130
+LOWER_CARD_TEXT_ROI = CARD_TITLE_ROI
+ENTER_BTN_ROI = CARD_ENTER_ROI
+LOWER_CARD_ABOVE_ENTER_BTN_PX = CARD_ABOVE_ENTER
 
 
 LOWER_CARD_CLICK_X: int = 408
@@ -105,7 +103,7 @@ def find_enter_button_point(items: list[tuple[str, list[int], float]]) -> Option
     """OCR 命中粉色「长按进入」按钮时返回按钮中心（不含战斗确认页的「长按进入战斗」）。"""
     for t, b, _ in items:
         txt = t.replace(" ", "")
-        if "长按进入" in txt or ("长按" in txt and "战斗" not in txt):
+        if "长按" in txt and "战斗" not in txt:
             return (int(b[0] + b[2] / 2), int(b[1] + b[3] / 2))
     return None
 
@@ -206,8 +204,8 @@ class SelectEventCardAndOpenAct(CustomAction):
     def find_pink_enter_button(image: np.ndarray) -> Optional[tuple[int, int]]:
         """色彩兜底：在底部区域 [830:1165, 130:695] 定位粉红渐变「长按进入」按钮中心。"""
         img = ensure_720p(image)
-        y0, x0 = 830, 130
-        roi = img[y0:1165, x0:695]
+        x0, y0, width, height = DOUBLE_CARD_COLOR_ROI
+        roi = img[y0:y0 + height, x0:x0 + width]
         b = roi[:, :, 0].astype(np.int32)
         g = roi[:, :, 1].astype(np.int32)
         r = roi[:, :, 2].astype(np.int32)
@@ -264,7 +262,10 @@ class SelectEventCardAndOpenAct(CustomAction):
         if by_text is not None:
             card_y = by_text[1]
         else:
-            btn = find_enter_button_point(run_ocr_items(context, img, roi=ENTER_BTN_ROI))
+            if self.find_resume_button(context, img):
+                return None
+            buttons = run_ocr_items(context, img, roi=ENTER_BTN_ROI)
+            btn = button_point("entry", buttons, img, self.hub.templates_dir) or find_enter_button_point(buttons)
             if btn is None:
                 btn = self.find_pink_enter_button(img)
             if btn is not None:
@@ -280,7 +281,7 @@ class SelectEventCardAndOpenAct(CustomAction):
         if self.hub.entry_card == "default_upper":
             card_y -= 140
 
-        card_y = apply_card_select_offset(card_y, attempt, self.hub.card_select_offset_px)
+        card_y = apply_card_select_offset(card_y, attempt, self.hub.session.card_select_offset_px)
         card_y = max(LOWER_CARD_Y_MIN, min(LOWER_CARD_Y_MAX, card_y))
         return (LOWER_CARD_CLICK_X, card_y)
 
@@ -290,7 +291,7 @@ class SelectEventCardAndOpenAct(CustomAction):
         ctrl = context.tasker.controller
         lp_ms = max(1600, self.hub.open_long_press_ms)
         # v1.1.1：开启新碑前必须清掉上一座碑的楼层记忆（跨碑残留会把新碑第 3 层锁死成 11 层）
-        self.hub.forget_floor_context()
+        self.hub.begin_monument()
 
         for attempt in range(2):
             if self.hub.should_stop():
@@ -321,27 +322,18 @@ class SelectEventCardAndOpenAct(CustomAction):
             if not self.hub.sleep(0.65):
                 return False
 
-            # 在全宽大高度底部区 [100, 820, 605, 345] (覆盖 y=820..1165, 兼容耗钥匙靠右与本阵营免费布局) 查找「长按进入」
+            # 先识别文字，再以按钮模板及粉色轮廓降级。
             img = ensure_720p(ctrl.post_screencap().wait().get())
             # 调试截图只在实机跑时落盘：离线单测喂的是固定样本，写回 logs/smoke 会把样本本身覆盖掉
-            if self.hub.is_live:
+            if self.hub.session.is_live:
                 smoke_dir = self.hub.project_root / "logs" / "smoke"
                 smoke_dir.mkdir(parents=True, exist_ok=True)
                 imwrite_utf8(smoke_dir / "live_modal_card_selected.png", img)
-            btn_x: Optional[int] = None
-            btn_y: Optional[int] = None
-            items = run_ocr_items(context, img, roi=(100, 820, 605, 345))
-            for t, b, _ in items:
-                if "长按进入" in t or ("长按" in t and "战斗" not in t):
-                    btn_x = int(b[0] + b[2] / 2)
-                    btn_y = int(b[1] + b[3] / 2)
-                    break
-
-            if btn_x is None or btn_y is None:
-                pink_pt = self.find_pink_enter_button(img)
-                if pink_pt is not None:
-                    btn_x, btn_y = pink_pt
-
+            items = run_ocr_items(context, img, roi=ENTER_BTN_ROI)
+            point = button_point("entry", items, img, self.hub.templates_dir) or find_enter_button_point(items)
+            if not point and not self.find_resume_button(context, img):
+                point = self.find_pink_enter_button(img)
+            btn_x, btn_y = point or (None, None)
             if btn_x is None or btn_y is None:
                 # 变体 B：单卡「大纪念碑 <碑名> … 刷新剩余时间」面板用粉色「继续」进入。
                 # 该变体在碑的刷新窗口没走完时出现（实测 18:02 狄蜜特：无长按进入按钮，
@@ -351,7 +343,8 @@ class SelectEventCardAndOpenAct(CustomAction):
                     return True
                 if entered is False:
                     continue
-                btn_x, btn_y = 558, min(1065, card_y + 210)
+                print("[OpenMonument] 找不到长按进入按钮，取消本次长按。")
+                break
 
             print(f"[OpenMonument] 对「长按进入」({btn_x}, {btn_y}) 执行长按 {lp_ms}ms...")
             ctrl_long_press(ctrl, btn_x, btn_y, lp_ms)
@@ -371,7 +364,9 @@ class SelectEventCardAndOpenAct(CustomAction):
 
         # 两次尝试仍停留在进门弹窗（如无钥匙或服务器冷却未完），主动点底部 X 退回干净大地图！
         after = ensure_720p(ctrl.post_screencap().wait().get())
-        close_pt = find_close_x_button(after, self.hub.templates_dir) or (360, 1185)
+        close_pt = find_close_x_button(after, self.hub.templates_dir)
+        if close_pt is None:
+            return False
         print(
             f"[OpenMonument] 警告：两次尝试后仍停留在进门弹窗（可能无钥匙或服务器冷却未到），"
             f"主动点击关闭按钮 {close_pt} 退回大地图！"
@@ -394,14 +389,14 @@ class RecordTimerAndLeaveAct(CustomAction):
         if self.hub.should_stop():
             return False
         ctrl = context.tasker.controller
-        m_name = self.hub.target_monument_to_open or self.hub.state.round_state.get("current_monument")
+        m_name = self.hub.session.target_monument_to_open or self.hub.state.round_state.get("current_monument")
 
         # ITEM-008 进图后的模式校验：活动纪念碑固定 12 层，普通纪念碑 13 层。
         # 若这一步进了 >12 层的房间，说明双选项选到了「大纪念碑·以默认模式进入」，立即退塔并判本次开启失败，
         # 绝不在普通模式里耗一整轮（007 轮次 3 就因此在瓦肯 13 层里空转了两小时）。
-        if is_wrong_monument_mode(self.hub.total_floors, self.hub.expected_floors):
+        if is_wrong_monument_mode(self.hub.floor.total_floors, self.hub.expected_floors):
             print(
-                f"[ModeCheck] 误进普通纪念碑模式（房间 {self.hub.last_floor_num} OF {self.hub.total_floors}，"
+                f"[ModeCheck] 误进普通纪念碑模式（房间 {self.hub.floor.last_floor_num} OF {self.hub.floor.total_floors}，"
                 f"本模式应为 {self.hub.expected_floors} 层）→ 立即退塔，本次开启判失败并换下一座。"
             )
             save_image_unicode(
@@ -421,7 +416,7 @@ class RecordTimerAndLeaveAct(CustomAction):
         if m_name:
             ts = self.hub.state.record_monument_opened(m_name)
             print(
-                f"[Timer] {m_name} 已确认开启（房间 {self.hub.last_floor_num or 1} OF {self.hub.total_floors}），"
+                f"[Timer] {m_name} 已确认开启（房间 {self.hub.floor.last_floor_num or 1} OF {self.hub.floor.total_floors}），"
                 f"独立 1 小时冷却计时启动 (ts={int(ts)})！"
             )
         smoke_dir = self.hub.project_root / "logs" / "smoke"

@@ -72,20 +72,20 @@ def run_test_fix11_speed(config: dict[str, Any]) -> bool:
     print(f"  [a2] 开机自检分类: 误读「房间 1 OF 12」+镇守者 -> floor={info['floor']} [PASS]")
 
     mock_ctrl.set_image(img_room11_fake1)
-    hub.last_floor_num = 0
+    hub.floor.last_floor_num = 0
     res_f1 = tasker.post_task("HandleFloor1ChoosePath", {"HandleFloor1ChoosePath": {"next": []}}).wait()
     assert not res_f1.succeeded, "房间 11 误读为 1 时绝不允许进入第 1 层选路节点"
-    assert hub.last_floor_num == 11, f"应纠正为第 11 层，实际 {hub.last_floor_num}"
-    print(f"  [a3] 管线: HandleFloor1ChoosePath 未命中，楼层纠正为 {hub.last_floor_num} [PASS]")
+    assert hub.floor.last_floor_num == 11, f"应纠正为第 11 层，实际 {hub.floor.last_floor_num}"
+    print(f"  [a3] 管线: HandleFloor1ChoosePath 未命中，楼层纠正为 {hub.floor.last_floor_num} [PASS]")
 
     # 真正的第 1 层样本必须仍能正常选路（零回归）
     img_room1 = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 122744.png")))
     mock_ctrl.set_image(img_room1)
     mock_ctrl.clear_events()
-    hub.last_floor_num = 0
+    hub.floor.last_floor_num = 0
     res_r1 = tasker.post_task("HandleFloor1ChoosePath", {"HandleFloor1ChoosePath": {"next": []}}).wait()
     r1_clicks = [e for e in mock_ctrl.events if e.kind == "click"]
-    assert hub.last_floor_num == 1 and r1_clicks, (hub.last_floor_num, r1_clicks)
+    assert hub.floor.last_floor_num == 1 and r1_clicks, (hub.floor.last_floor_num, r1_clicks)
     print(
         f"  [a4] 回归: 真正第 1 层选路房仍被识别为第 1 层并点击选路=({r1_clicks[0].x},{r1_clicks[0].y})（未被纠偏误伤） [PASS]"
     )
@@ -109,13 +109,13 @@ def run_test_fix11_speed(config: dict[str, Any]) -> bool:
     # ---------- (c) SPEED-3：逃跑重进不重复开小地图 ----------
     esc = CombatRerollEscapeAct(hub)
     explore = ExploreNormalFloorAct(hub)
-    hub.relocalize_pending = True
-    hub.steps_since_battle = hub.max_no_progress_steps
-    hub.navigator.blocked_streak = hub.max_blocked_streak
+    hub.floor.relocalize_pending = True
+    hub.floor.steps_since_battle = hub.max_no_progress_steps
+    hub.floor.navigator.blocked_streak = hub.max_blocked_streak
     assert explore._need_relocalize() is True
     esc.on_escaped_back_to_room()
-    assert hub.relocalize_pending is False and hub.steps_since_battle == 0
-    assert hub.navigator.blocked_streak == 0
+    assert hub.floor.relocalize_pending is False and hub.floor.steps_since_battle == 0
+    assert hub.floor.navigator.blocked_streak == 0
     assert explore._need_relocalize() is False, "逃跑重进同一地块后不得再触发小地图重定位"
     print("  [c1] 逃跑重进: 重定位标志/步数/受阻计数全部清零，_need_relocalize()=False [PASS]")
 
@@ -135,13 +135,13 @@ def run_test_fix11_speed(config: dict[str, Any]) -> bool:
     maa_mod.count_left_summon_bars = _counting
     try:
         hub.reset_battle_state()
-        hub.skill_cached_box = None
+        hub.battle.skill_cached_box = None
         mock_ctrl.set_image(img_combat)
         tasker.post_task("TestCombatFight", {"TestCombatFight": {"next": []}}).wait()
         first_calls = call_count["n"]
         assert first_calls == 1, f"首回合应只做 1 次召唤物检测，实际 {first_calls}"
-        assert hub.skill_cached_box is not None, "首回合必须缓存「堡垒」坐标"
-        assert hub.in_battle_verified is True
+        assert hub.battle.skill_cached_box is not None, "首回合必须缓存「堡垒」坐标"
+        assert hub.battle.in_battle_verified is True
 
         call_count["n"] = 0
         mock_ctrl.clear_events()
@@ -153,24 +153,24 @@ def run_test_fix11_speed(config: dict[str, Any]) -> bool:
     finally:
         maa_mod.count_left_summon_bars = orig_count
     print(
-        f"  [d1] 召唤物权威检测: 首回合 {first_calls} 次 + 缓存坐标 {hub.skill_cached_box}；"
+        f"  [d1] 召唤物权威检测: 首回合 {first_calls} 次 + 缓存坐标 {hub.battle.skill_cached_box}；"
         f"后续回合 {second_calls} 次（直接点击） [PASS]"
     )
 
     img_confirm = ensure_720p(read_image_unicode(sample_path("屏幕截图 2026-12-10 233429.png")))
     hub.reset_battle_state()
-    hub.verified_summon_count = -1
+    hub.battle.verified_summon_count = -1
     mock_ctrl.set_image(img_confirm)
     mock_ctrl.clear_events()
     tasker.post_task("TestPressToFightConfirm", {"TestPressToFightConfirm": {"next": []}}).wait()
     lp = [e for e in mock_ctrl.events if e.kind == "long_press"]
     assert lp, "长按进战动作未执行"
-    assert hub.verified_summon_count == -1, "PressToFight 不得再做召唤物检测（交由战斗首回合唯一权威检测）"
+    assert hub.battle.verified_summon_count == -1, "PressToFight 不得再做召唤物检测（交由战斗首回合唯一权威检测）"
     print("  [d2] PressToFight: 只长按进战、不再重复数召唤物（verified_summon_count 保持 -1） [PASS]")
 
     # [d3] 回归：战斗已结束回到房间时，缓存快路径绝不允许对旧坐标盲点（否则会静默空转）
-    hub.in_battle_verified = True
-    hub.skill_cached_box = (145, 1099, 91, 28)
+    hub.battle.in_battle_verified = True
+    hub.battle.skill_cached_box = (145, 1099, 91, 28)
     mock_ctrl.set_image(img_room11)
     mock_ctrl.clear_events()
     res_stale = tasker.post_task("HandleCombatFight", {"HandleCombatFight": {"next": []}}).wait()
@@ -179,8 +179,8 @@ def run_test_fix11_speed(config: dict[str, Any]) -> bool:
     print("  [d3] 缓存快路径安全性: 回到房间画面时不命中、不盲点 [PASS]")
 
     # ---------- (e) SPEED-2 / SPEED-4 ----------
-    hub.navigator.reset(2)
-    hub.in_battle_verified = False
+    hub.floor.navigator.reset(2)
+    hub.battle.in_battle_verified = False
     t0 = time.time()
     explore._step_direction(mock_ctrl, img_room11, "down")
     elapsed = time.time() - t0
@@ -312,14 +312,14 @@ def run_test_004(config: dict[str, Any]) -> bool:
 
     # [5] 连清期间不再请求重开小地图：只在步数达阈值 / 撞墙 / 长时间无新格时才开图
     explore = ExploreNormalFloorAct(hub)
-    hub.relocalize_pending = False
-    hub.steps_since_battle = 0
-    hub.navigator.blocked_streak = 0
-    hub.navigator.steps_since_new_cell = 0
+    hub.floor.relocalize_pending = False
+    hub.floor.steps_since_battle = 0
+    hub.floor.navigator.blocked_streak = 0
+    hub.floor.navigator.steps_since_new_cell = 0
     assert explore._need_relocalize() is False, "打完怪后不应立即重开小地图"
-    hub.steps_since_battle = hub.max_no_progress_steps
+    hub.floor.steps_since_battle = hub.max_no_progress_steps
     assert explore._need_relocalize() is True, "步数达阈值必须重新校准"
-    hub.steps_since_battle = 0
+    hub.floor.steps_since_battle = 0
     print(f"  [5] 连清期间 _need_relocalize()=False，{hub.max_no_progress_steps} 步后强制校准 [PASS]")
 
     # [6] ITEM-5 抖动：半径不越界、坐标真的变化、关闭后完全固定、长按时长浮动
@@ -404,19 +404,19 @@ def run_test_004(config: dict[str, Any]) -> bool:
     # [9] 脱困按「连续无进展开图」计数（不再按单层总次数一刀切）
     assert hub.max_opens_without_progress == config["exploration"]["max_opens_without_progress"]
     assert hub.hard_minimap_opens_per_floor == config["exploration"]["hard_minimap_opens_per_floor"]
-    hub.opens_without_progress = hub.max_opens_without_progress
-    assert hub.opens_without_progress >= hub.max_opens_without_progress, "连续无进展阈值必须能触发脱困"
-    hub.opens_without_progress = 0
-    hub.minimap_opens_this_floor = 30
-    assert hub.minimap_opens_this_floor < hub.hard_minimap_opens_per_floor, "正常清层 30 次开图不应触发硬上限"
-    hub.minimap_opens_this_floor = 0
+    hub.floor.opens_without_progress = hub.max_opens_without_progress
+    assert hub.floor.opens_without_progress >= hub.max_opens_without_progress, "连续无进展阈值必须能触发脱困"
+    hub.floor.opens_without_progress = 0
+    hub.floor.minimap_opens_this_floor = 30
+    assert hub.floor.minimap_opens_this_floor < hub.hard_minimap_opens_per_floor, "正常清层 30 次开图不应触发硬上限"
+    hub.floor.minimap_opens_this_floor = 0
     # 同点位误点拉黑：24px 容差内累计 2 次（仅在点击后没进战时计入）
     hub.note_tag_point_miss(441, 447)
     assert hub.tag_point_blacklisted(441, 447) is False, "1 次误点不应立刻拉黑"
     hub.note_tag_point_miss(455, 460)
     assert hub.tag_point_blacklisted(441, 447) is True, "24px 容差内第 2 次应拉黑"
     assert hub.tag_point_blacklisted(700, 200) is False, "无关坐标不得被拉黑"
-    hub.ignored_tag_points.clear()
+    hub.floor.ignored_tag_points.clear()
     print(
         f"  [9] 脱困阈值=连续 {hub.max_opens_without_progress} 次无进展开图（硬上限 {hub.hard_minimap_opens_per_floor} 兜底）；"
         f"24px 容差内误点 2 次拉黑 [PASS]"

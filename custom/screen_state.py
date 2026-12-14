@@ -9,7 +9,8 @@ from maa.controller import Controller
 from maa.custom_recognition import CustomRecognition
 from pathlib import Path
 from typing import Any, Callable, Optional
-from custom.rules import EVENT_MONUMENT_FLOORS
+from custom.rules import EVENT_MONUMENT_FLOORS, VICTORY_WORDS, ROOM_WORD, LEAVE_YES_ROI
+from custom.modals import defeat_text, compact
 from custom.runtime import RuntimeHub, parse_json_param, run_ocr_items
 from custom.vision_utils import (
     ensure_720p,
@@ -100,7 +101,7 @@ LEAVE_CONFIRM_YES_HINTS: tuple[str, ...] = ("确认", "确定", "是")
 LEAVE_CONFIRM_NO_HINTS: tuple[str, ...] = ("取消", "否", "返回")
 
 
-LEAVE_CONFIRM_OCR_Y_MIN: int = 560
+LEAVE_CONFIRM_OCR_Y_MIN = LEAVE_YES_ROI[1]
 
 
 def texts_hint_leave_confirm(texts: list[str]) -> bool:
@@ -131,7 +132,7 @@ def find_leave_confirm_click_point(
         txt = t.strip().replace(" ", "")
         if not txt or any(no in txt for no in LEAVE_CONFIRM_NO_HINTS):
             continue
-        if not (txt in LEAVE_CONFIRM_YES_HINTS or "确认" in txt or "确定" in txt):
+        if txt.strip("!！。") not in LEAVE_CONFIRM_YES_HINTS:
             continue
         if b[1] < LEAVE_CONFIRM_OCR_Y_MIN:
             continue
@@ -434,7 +435,11 @@ def classify_screen_state(
     texts = [t.strip() for t, _, _ in ocr_items if t.strip()]
     joined = " ".join(texts)
 
-    # 1. 战斗及战斗结算界面
+    # 结算页透出的战斗面板不能优先，落败页也可能显示战利品。
+    if defeat_text(joined):
+        return {"screen": "combat", "sub_state": "defeat", "floor": None, "texts": texts}
+    if ROOM_WORD in compact(joined):
+        return {"screen": "monument_room", "sub_state": "room_complete", "floor": None, "texts": texts}
     bottom_combat_hits = sum(
         1
         for t, b, _ in ocr_items
@@ -445,11 +450,9 @@ def classify_screen_state(
     # 普通怪结算显示「胜利!」，门之守护者/头目结算显示「击倒头目!」，爆稀有红装/升级时标题替换为「已获苦难装备!」等但必带「获得战利品」
     if (
         any("获得战利品" in t for t in texts)
-        or any(any(k in t for k in ("胜利", "击倒", "已获", "苦难", "等级提升")) for t in texts)
+        or any(any(k in t for k in VICTORY_WORDS) for t in texts)
     ) and any(("获得战利品" in t or "继续" in t) for t in texts):
         return {"screen": "combat", "sub_state": "victory", "floor": None, "texts": texts}
-    if any(any(k in t for k in ("战败", "被击败", "你倒下了", "阵亡", "败北")) for t in texts):
-        return {"screen": "combat", "sub_state": "defeat", "floor": None, "texts": texts}
 
     # 2. 日常活动槽位界面（需优先于层内小地图判断，因两者都含「结束于」和「房间」）
     if any("日常活动" in t for t in texts) or any("槽位" in t for t in texts):
@@ -478,8 +481,6 @@ def classify_screen_state(
         return {"screen": "monument_room", "sub_state": "monument_complete", "floor": (12, 12), "texts": texts}
     if any("击败头目以攻略" in t for t in texts):
         return {"screen": "monument_room", "sub_state": "boss_confirm", "floor": (12, 12), "texts": texts}
-    if any("房间攻略完成" in t for t in texts):
-        return {"screen": "monument_room", "sub_state": "room_complete", "floor": None, "texts": texts}
     if any("砥砺前行" in t for t in texts):
         return {"screen": "monument_room", "sub_state": "chest_select", "floor": None, "texts": texts}
 
@@ -597,7 +598,7 @@ class RoomFloorReco(CustomRecognition):
         kind = param.get("kind", "any")
         if kind == "entry":
             # 新一次进塔：解绑上一座碑锁定的总层数，重新按本座实读值绑定
-            self.hub.total_floors = 0
+            self.hub.floor.total_floors = 0
 
         # 排除小地图/结算遮罩已打开时的半透明暗背景（检查左上「离开」文字仍明亮可见）
         top_items = run_ocr_items(context, argv.image, roi=(15, 25, 520, 180))
@@ -612,8 +613,8 @@ class RoomFloorReco(CustomRecognition):
         suspicious_floor1 = (not has_path) and leave_visible
         if not parsed:
             if suspicious_floor1:
-                tot_dyn = int(self.hub.total_floors or EVENT_MONUMENT_FLOORS)
-                fallback_floor = max(2, min(tot_dyn - 1, self.hub.last_floor_num or tot_dyn - 1))
+                tot_dyn = int(self.hub.floor.total_floors or EVENT_MONUMENT_FLOORS)
+                fallback_floor = max(2, min(tot_dyn - 1, self.hub.floor.last_floor_num or tot_dyn - 1))
                 print(
                     f"[Floor] 楼层标题 OCR 无法解析（{texts}），但无「之路」标签且左上「离开」可见 "
                     f"-> 兜底判定为第 {fallback_floor} OF {tot_dyn} 层继续清怪。"
@@ -630,22 +631,22 @@ class RoomFloorReco(CustomRecognition):
 
         cur_f, tot_f = parsed
         # ITEM-008 总层数锁定：进塔首帧绑定总层数，之后 OCR 再读成别的数字不采信
-        tot_f, tot_locked = apply_total_floors_lock(tot_f, int(self.hub.total_floors or 0), self.hub.last_floor_num)
+        tot_f, tot_locked = apply_total_floors_lock(tot_f, int(self.hub.floor.total_floors or 0), self.hub.floor.last_floor_num)
         if tot_locked:
             print(
                 f"[Floor] 总层数锁定：本帧 OCR 读到 OF {parsed[1]}，按已确认的 OF {tot_f} 处理"
             )
 
         # FIX-1：OCR 把「房间 11」漏读成「房间 1」（如「房间IOF12」「房间1OF12」）时按当帧证据纠正，
-        # 避免误触发第 1 层选路节点；也不能只靠 hub.last_floor_num（断点续打时它是 0）。
+        # 避免误触发第 1 层选路节点；也不能只靠 hub.floor.last_floor_num（断点续打时它是 0）。
         if cur_f == 1 and tot_f >= 2:
-            fixed = correct_room1_misread(cur_f, tot_f, wide_texts, self.hub.last_floor_num)
+            fixed = correct_room1_misread(cur_f, tot_f, wide_texts, self.hub.floor.last_floor_num)
             if fixed == cur_f and suspicious_floor1:
-                fixed = max(2, min(tot_f - 1, self.hub.last_floor_num or tot_f - 1))
+                fixed = max(2, min(tot_f - 1, self.hub.floor.last_floor_num or tot_f - 1))
             if fixed != cur_f:
                 print(
                     f"[Floor] OCR 读到「房间 1 OF {tot_f}」（之路标签={has_path}、镇守者/开启之门={has_marker}、"
-                    f"已知层={self.hub.last_floor_num}）-> 纠正为「房间 {fixed} OF {tot_f}」，交由普通层清怪流程。"
+                    f"已知层={self.hub.floor.last_floor_num}）-> 纠正为「房间 {fixed} OF {tot_f}」，交由普通层清怪流程。"
                 )
                 cur_f = fixed
 
@@ -653,12 +654,12 @@ class RoomFloorReco(CustomRecognition):
         # v1.1.1：大跨度跳层与回退都要连续帧确认，单帧把 3 读成 11 不许改写已知层（否则整座碑锁死）
         jump_frames, jump_secs = self.hub.note_floor_reading(cur_f)
         guarded_f, guarded = apply_monotonic_floor_guard(
-            cur_f, tot_f, self.hub.last_floor_num, jump_frames, jump_secs
+            cur_f, tot_f, self.hub.floor.last_floor_num, jump_frames, jump_secs
         )
         if guarded:
-            direction = "回退" if cur_f < self.hub.last_floor_num else "大跨度跳层"
+            direction = "回退" if cur_f < self.hub.floor.last_floor_num else "大跨度跳层"
             print(
-                f"[Floor] 楼层号{direction}（读到 {cur_f}，已知 {self.hub.last_floor_num}，总数 {tot_f}，"
+                f"[Floor] 楼层号{direction}（读到 {cur_f}，已知 {self.hub.floor.last_floor_num}，总数 {tot_f}，"
                 f"同值 {jump_frames} 帧 {jump_secs:.1f}s）-> 单调递增护栏保持第 {guarded_f} 层"
             )
             cur_f = guarded_f
@@ -689,13 +690,13 @@ class RoomFloorReco(CustomRecognition):
 
 
 def leave_confirm_point(img, hub, ocr_items=None):
+    pt = find_leave_confirm_click_point(ocr_items(img)) if ocr_items is not None else None
     hit = has_leave_confirm(img, hub.templates_dir)
-    pt = hit["pos"] if hit["found"] else None
-    if pt is None and ocr_items is not None:
-        pt = find_leave_confirm_click_point(ocr_items(img))
+    if pt is None and hit["found"]:
+        pt = hit["pos"]
     if pt is not None:
         print(f"[LeaveRoom] 确认位置={pt} 模板分数={hit['score']:.3f} 来源={'模板' if hit['found'] else 'OCR'}")
-        if hub.is_live:
+        if hub.session.is_live:
             imwrite_utf8(hub.project_root / "logs" / "smoke" / f"live_leave_confirm_{time.time_ns()}.png", img)
     return pt
 
@@ -752,7 +753,7 @@ def exit_monument_room_or_abort(
     max_tries: int = 3,
     ocr_items: Optional[Callable[[np.ndarray], list[tuple[str, list[int], float]]]] = None,
 ) -> bool:
-    """退塔；失败则保存现场截图并把停机原因写进 hub.fatal_reason，由主循环安全停机。
+    """退塔；失败则保存现场截图并把停机原因写进 hub.session.fatal_reason，由主循环安全停机。
 
     v1.1.3：旧调用方全部忽略 exit_monument_room 的返回值，退塔失败照样落进 Phase 7，
     冷却一到又开同一座碑、又进同一个房间 → 整夜空转。退塔失败现在等于不可继续。

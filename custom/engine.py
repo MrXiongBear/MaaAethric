@@ -16,6 +16,7 @@ from maa.toolkit import Toolkit
 from pathlib import Path
 from typing import Any, Optional
 from custom.maa_custom import register_all_custom_components
+from custom.modals import unknown_modal
 from custom.modes import apply_mode
 from custom.runtime import RuntimeHub, install_click_jitter
 from custom.screen_state import classify_screen_state, find_close_x_button
@@ -57,8 +58,8 @@ def load_config(mode_id: str = "") -> dict[str, Any]:
 
 def check_stop_signal(hub: RuntimeHub, tasker: Optional[Tasker] = None) -> None:
     """检查 STOP.txt 或 stop_requested，若触发则通知 Tasker 停止并抛出 GracefulStopRequested。"""
-    if hub.fatal_reason:
-        raise GracefulStopRequested(hub.fatal_reason)
+    if hub.session.fatal_reason:
+        raise GracefulStopRequested(hub.session.fatal_reason)
     if hub.should_stop():
         reason = f"检测到停机文件 {hub.stop_file}" if hub.stop_file.exists() else "收到中断指令"
         if tasker is not None and tasker.running:
@@ -75,7 +76,7 @@ def interruptible_sleep(seconds: float, hub: RuntimeHub, tasker: Optional[Tasker
             rem = end_t - time.time()
             time.sleep(min(0.2, max(0.01, rem)))
     except KeyboardInterrupt as exc:
-        hub.stop_requested = True
+        hub.session.stop_requested = True
         if tasker is not None and tasker.running:
             tasker.post_stop()
         raise GracefulStopRequested("用户按下 Ctrl+C") from exc
@@ -149,7 +150,7 @@ def run_task_interruptible(
                 raise GracefulStopRequested(f"检测到停机文件 {hub.stop_file}")
             time.sleep(poll_interval)
     except KeyboardInterrupt as exc:
-        hub.stop_requested = True
+        hub.session.stop_requested = True
         print(f"\n[Stop] 捕获 Ctrl+C，正在立刻通知 MaaFramework 停止当前任务 [{entry}]...")
         tasker.post_stop()
         t0 = time.time()
@@ -161,6 +162,11 @@ def run_task_interruptible(
     if not ok:
         diag = diagnose_task_failure(tasker, job, entry)
         print(f"[MaaFramework 任务失败诊断] {diag}")
+        # 无节点命中时框架本身已有超时。不要再用“小于 60 秒”过滤超时结果。
+        if entry == "ClearActiveMonument" and hub.session.is_live and not hub.should_stop() and not hub.session.fatal_reason:
+            img = ensure_720p(tasker.controller.post_screencap().wait().get())
+            unknown_modal(hub, img, lambda im: ocr_screen_items(tasker, hub, im), "清碑任务超时或动作未完成")
+            raise GracefulStopRequested(hub.session.fatal_reason)
     return ok, job
 
 
@@ -252,7 +258,9 @@ def recover_to_clean_overworld(tasker: Tasker, ctrl: Any, hub: RuntimeHub, max_t
             f"({info_end['screen']}:{info_end['sub_state']})，交回断点续打接管。"
         )
         return "in_level"
-    abort_shot = PROJECT_ROOT / "logs" / "smoke" / "guardrail_abort.png"
+    if hub.session.is_live and info_end["screen"] == "unknown":
+        unknown_modal(hub, img_end, lambda im: [(t, None, 0) for t in info_end["texts"]], "开机页面无法识别")
+    abort_shot = hub.project_root / "logs" / "smoke" / "guardrail_abort.png"
     imwrite_utf8(abort_shot, img_end)
     print(
         f"[Guardrail 停机保护] 连续 {max_tries} 次未能退回预期大地图界面 "
@@ -399,7 +407,7 @@ def offline_hub(config):
     hub = RuntimeHub(sandbox.name, config)
     hub._test_sandbox = sandbox
     hub.templates_dir = PROJECT_ROOT / "resource" / "image"
-    hub.is_live = False
+    hub.session.is_live = False
     return hub
 
 
@@ -441,8 +449,8 @@ def build_maa_engine(
         raise RuntimeError("绑定 MaaFramework Tasker 失败。")
 
     # tasker.controller 只会返回通用 Controller 包装器，实机/离线必须在这里按原始对象打标
-    hub.is_live = not isinstance(controller, CustomController)
-    hub.apply_interaction_jitter(live=hub.is_live)
-    if hub.is_live:
+    hub.session.is_live = not isinstance(controller, CustomController)
+    hub.apply_interaction_jitter(live=hub.session.is_live)
+    if hub.session.is_live:
         install_click_jitter(controller)
     return resource, controller, tasker, hub

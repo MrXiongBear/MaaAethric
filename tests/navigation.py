@@ -107,23 +107,23 @@ def run_test_nav(config: dict[str, Any]) -> bool:
 
     # [7] 动作级：撞墙必须标记受阻且坐标不动；真实位移必须推进一格
     act = ExploreNormalFloorAct(hub)
-    hub.navigator.reset(2)
+    hub.floor.navigator.reset(2)
     mock_ctrl.set_image(before_still)
     mock_ctrl.clear_events()
     mock_ctrl.on_click_hook = lambda x, y: after_still
     act._step_direction(mock_ctrl, before_still, "up")
-    assert hub.navigator.pos == (0, 0), f"撞墙后坐标不得漂移: {hub.navigator.pos}"
-    assert ((0, 0), "up") in hub.navigator.blocked_edges
-    blocked_pos = hub.navigator.pos
+    assert hub.floor.navigator.pos == (0, 0), f"撞墙后坐标不得漂移: {hub.floor.navigator.pos}"
+    assert ((0, 0), "up") in hub.floor.navigator.blocked_edges
+    blocked_pos = hub.floor.navigator.pos
 
-    hub.navigator.reset(2)
+    hub.floor.navigator.reset(2)
     mock_ctrl.on_click_hook = lambda x, y: after_move
     act._step_direction(mock_ctrl, before_move, "up")
-    assert hub.navigator.pos == (0, -1), f"真实位移未推进坐标: {hub.navigator.pos}"
+    assert hub.floor.navigator.pos == (0, -1), f"真实位移未推进坐标: {hub.floor.navigator.pos}"
     assert len(mock_ctrl.events) >= 2
     print(
         f"  [7] 动作级位移判定: 撞墙后坐标={blocked_pos} 且已标记受阻边; "
-        f"真实位移后坐标={hub.navigator.pos} [PASS]"
+        f"真实位移后坐标={hub.floor.navigator.pos} [PASS]"
     )
     mock_ctrl.on_click_hook = None
 
@@ -131,33 +131,33 @@ def run_test_nav(config: dict[str, Any]) -> bool:
     room_frame = before_still
     mock_ctrl.set_image_sequence([img_mm_a, room_frame])
     mock_ctrl.clear_events()
-    hub.nav_priority = None
-    hub.relocalize_pending = True
-    hub.steps_since_battle = 9
-    hub.navigator.blocked_streak = 4
+    hub.floor.nav_priority = None
+    hub.floor.relocalize_pending = True
+    hub.floor.steps_since_battle = 9
+    hub.floor.navigator.blocked_streak = 4
     refreshed = act._relocalize_minimap(mock_ctrl)
     clicks = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
     assert clicks[:2] == [(415, 1068), (360, 1185)], f"小地图开关点击异常: {clicks}"
-    assert hub.nav_priority == ["right", "up", "down", "left"], hub.nav_priority
-    assert hub.steps_since_battle == 0 and hub.relocalize_pending is False
-    assert hub.navigator.blocked_streak == 0 and refreshed.shape[:2] == (1280, 720)
+    assert hub.floor.nav_priority == ["right", "up", "down", "left"], hub.floor.nav_priority
+    assert hub.floor.steps_since_battle == 0 and hub.floor.relocalize_pending is False
+    assert hub.floor.navigator.blocked_streak == 0 and refreshed.shape[:2] == (1280, 720)
     print(
         f"  [8] 小地图重定位: 开图点击={clicks[0]} 关图点击={clicks[1]} "
-        f"优先级={'>'.join(hub.nav_priority)} 计数已复位 [PASS]"
+        f"优先级={'>'.join(hub.floor.nav_priority)} 计数已复位 [PASS]"
     )
 
     # [9] 护栏：无进展步数 / 连续撞墙 / 新层开局 都必须触发重定位，正常行走不得每步开图
-    hub.relocalize_pending = False
-    hub.steps_since_battle = 0
-    hub.navigator.blocked_streak = 0
+    hub.floor.relocalize_pending = False
+    hub.floor.steps_since_battle = 0
+    hub.floor.navigator.blocked_streak = 0
     assert act._need_relocalize() is False
-    hub.steps_since_battle = hub.max_no_progress_steps
+    hub.floor.steps_since_battle = hub.max_no_progress_steps
     assert act._need_relocalize() is True
-    hub.steps_since_battle = 0
-    hub.navigator.blocked_streak = hub.max_blocked_streak
+    hub.floor.steps_since_battle = 0
+    hub.floor.navigator.blocked_streak = hub.max_blocked_streak
     assert act._need_relocalize() is True
-    hub.navigator.blocked_streak = 0
-    hub.relocalize_pending = True
+    hub.floor.navigator.blocked_streak = 0
+    hub.floor.relocalize_pending = True
     assert act._need_relocalize() is True
     print(
         f"  [9] 重定位触发条件: 常态=False, 连续 {hub.max_no_progress_steps} 步无战斗=True, "
@@ -166,28 +166,28 @@ def run_test_nav(config: dict[str, Any]) -> bool:
 
     # [10] 步数熔断：小地图 0 残怪 -> 跳过探索直走门；仍有残怪 -> 放弃本层点「离开」
     hub.max_floor_steps = 3
-    hub.navigator.reset(3)
-    hub.navigator.steps_taken = 5
-    hub.floor_step_overflow_handled = False
+    hub.floor.navigator.reset(3)
+    hub.floor.navigator.steps_taken = 5
+    hub.floor.floor_step_overflow_handled = False
     mock_ctrl.set_image_sequence([img_mm_c])
     mock_ctrl.clear_events()
     assert act._handle_step_overflow(mock_ctrl, room_frame) is True
-    assert hub.navigator.minimap_verified_clear is True
+    assert hub.floor.navigator.minimap_verified_clear is True
     assert (53, 148) not in [(e.x, e.y) for e in mock_ctrl.events], "0 残怪时不该放弃本层"
     print("  [10a] 步数熔断(0 残怪): 中检通过 -> 直接走「开启之门」，未点离开 [PASS]")
 
-    hub.navigator.reset(3)
-    hub.navigator.steps_taken = 5
-    hub.floor_step_overflow_handled = False
+    hub.floor.navigator.reset(3)
+    hub.floor.navigator.steps_taken = 5
+    hub.floor.floor_step_overflow_handled = False
     mock_ctrl.set_image_sequence([img_mm_a, room_frame, room_frame,
         read_image_unicode(sample_path("sample_leave_confirm.png")),
         read_image_unicode(sample_path("屏幕截图 2026-12-10 121550.png"))])
     mock_ctrl.clear_events()
     assert act._handle_step_overflow(mock_ctrl, room_frame) is False
-    assert not hub.fatal_reason
+    assert not hub.session.fatal_reason
     leave_clicks = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click" and (e.x, e.y) == (53, 148)]
     assert leave_clicks, f"仍有残怪时必须点「离开」安全放弃本层: {mock_ctrl.events}"
-    assert hub.navigator.steps_taken == 0, "放弃本层后步数计数必须清零"
+    assert hub.floor.navigator.steps_taken == 0, "放弃本层后步数计数必须清零"
     print("  [10b] 步数熔断(仍有残怪): 点左上「离开」(53,148) 安全放弃本层，步数已清零 [PASS]")
 
     # [11] 「没开到小地图」绝不能被当成「已清空」：非小地图画面下开图校验必须保守判为有残怪
@@ -214,13 +214,13 @@ def run_test_nav(config: dict[str, Any]) -> bool:
     print(f"  [12] 离开纪念碑二次确认框: 识别成功并点击「确认」{yes_clicks} [PASS]")
 
     # [13] 方向优先级参与探索排序：朝最近绿边怪的轴优先被选为下一步
-    hub.navigator.reset(2)
-    hub.navigator.update_passable({"up": True, "down": True, "left": True, "right": True})
-    pick_seek = hub.navigator.next_exploration_move(["down", "left", "right", "up"])
-    pick_default = hub.navigator.next_exploration_move(None)
+    hub.floor.navigator.reset(2)
+    hub.floor.navigator.update_passable({"up": True, "down": True, "left": True, "right": True})
+    pick_seek = hub.floor.navigator.next_exploration_move(["down", "left", "right", "up"])
+    pick_default = hub.floor.navigator.next_exploration_move(None)
     assert pick_seek == "down" and pick_default == "up", (pick_seek, pick_default)
-    hub.navigator.mark_step_blocked("down")
-    pick_blocked = hub.navigator.next_exploration_move(["down", "left", "right", "up"])
+    hub.floor.navigator.mark_step_blocked("down")
+    pick_blocked = hub.floor.navigator.next_exploration_move(["down", "left", "right", "up"])
     assert pick_blocked == "left", pick_blocked
     print(
         f"  [13] 方向优先级参与探索排序: 默认={pick_default}, 朝怪方位={pick_seek}, "
@@ -230,36 +230,36 @@ def run_test_nav(config: dict[str, Any]) -> bool:
     # [14] 幻影回弹：点击后画面与两步前一致且两方向非逆向 -> 不推进坐标；互逆返回则算真实位移
     frame_a = before_move  # 两步前的画面
     frame_b = after_move
-    hub.navigator.reset(2)
-    hub.prev_step_frame = frame_a
-    hub.prev_step_dir = "left"
-    hub.last_success_dir = None
+    hub.floor.navigator.reset(2)
+    hub.floor.prev_step_frame = frame_a
+    hub.floor.prev_step_dir = "left"
+    hub.floor.last_success_dir = None
     mock_ctrl.on_click_hook = lambda x, y: frame_a
     act._step_direction(mock_ctrl, frame_b, "down")
-    assert hub.navigator.pos == (0, 0), f"幻影回弹后坐标不得漂移: {hub.navigator.pos}"
-    assert ((0, 0), "down") in hub.navigator.blocked_edges
+    assert hub.floor.navigator.pos == (0, 0), f"幻影回弹后坐标不得漂移: {hub.floor.navigator.pos}"
+    assert ((0, 0), "down") in hub.floor.navigator.blocked_edges
 
-    hub.navigator.reset(2)
-    hub.prev_step_frame = frame_a
-    hub.prev_step_dir = "left"
-    hub.last_success_dir = None
+    hub.floor.navigator.reset(2)
+    hub.floor.prev_step_frame = frame_a
+    hub.floor.prev_step_dir = "left"
+    hub.floor.last_success_dir = None
     mock_ctrl.on_click_hook = lambda x, y: frame_a
     act._step_direction(mock_ctrl, frame_b, "right")
-    assert hub.navigator.pos == (1, 0), f"互逆方向返回原画面应算真实位移: {hub.navigator.pos}"
+    assert hub.floor.navigator.pos == (1, 0), f"互逆方向返回原画面应算真实位移: {hub.floor.navigator.pos}"
     mock_ctrl.on_click_hook = None
     print("  [14] 幻影回弹校验: 垂直方向回到两步前画面 -> 判受阻不漂移；原路返回 -> 正常推进 [PASS]")
 
     # [15] 连续交替回弹：A 方向有效 / B 方向回弹 -> 撤销 A 的幻影位移并把 A 标记受阻，打破死循环
-    hub.navigator.reset(2)
-    hub.prev_step_frame = None
-    hub.prev_step_dir = None
-    hub.last_success_dir = None
+    hub.floor.navigator.reset(2)
+    hub.floor.prev_step_frame = None
+    hub.floor.prev_step_dir = None
+    hub.floor.last_success_dir = None
     mock_ctrl.set_image_sequence([frame_b, frame_a])
     act._step_direction(mock_ctrl, frame_a, "down")
-    assert hub.navigator.pos == (0, 1) and hub.last_success_dir == "down", hub.navigator.pos
+    assert hub.floor.navigator.pos == (0, 1) and hub.floor.last_success_dir == "down", hub.floor.navigator.pos
     act._step_direction(mock_ctrl, frame_b, "left")
-    assert hub.navigator.pos == (0, 0), f"回弹后应撤销上一步幻影位移: {hub.navigator.pos}"
-    assert ((0, 0), "down") in hub.navigator.blocked_edges, "回弹后应把上一步方向标记为受阻"
+    assert hub.floor.navigator.pos == (0, 0), f"回弹后应撤销上一步幻影位移: {hub.floor.navigator.pos}"
+    assert ((0, 0), "down") in hub.floor.navigator.blocked_edges, "回弹后应把上一步方向标记为受阻"
     print("  [15] 交替回弹处置: down 幻影位移已撤销、down 边标记受阻、坐标回到 (0, 0) [PASS]")
 
     print("========== [TEST NAV] 全部断言通过！ ==========\n")
@@ -367,24 +367,24 @@ def run_test_platform_graph(config: dict[str, Any]) -> bool:
     frame_mid = read_image_unicode(sample_path("nav_move_after.png"))
     frame_third = cv2.flip(frame_mid, 1)
     hub.sync_floor(3, 12)
-    hub.navigator.sync_from_minimap_graph(nav_f3)
+    hub.floor.navigator.sync_from_minimap_graph(nav_f3)
     # 3 步非闭合路径 (up -> right -> down, 净位移=(1,0)!=0) 却回到 3 步前的起点画面 frame_origin -> 6帧回弹拦截
     mock_ctrl.set_image(frame_mid)
     act._step_direction(mock_ctrl, frame_origin, "up")
     mock_ctrl.set_image(frame_third)
     act._step_direction(mock_ctrl, frame_mid, "right")
-    steps_before_bounce = hub.navigator.steps_taken
+    steps_before_bounce = hub.floor.navigator.steps_taken
     assert steps_before_bounce == 2, steps_before_bounce
     mock_ctrl.set_image(frame_origin)
     act._step_direction(mock_ctrl, frame_third, "down")
-    assert hub.relocalize_pending is True, "石台模式下触发 6 帧回弹必须立即请求小地图权威校偏"
-    assert hub.navigator.steps_taken < steps_before_bounce, "6 帧回弹应拦截并回退幻影步数"
+    assert hub.floor.relocalize_pending is True, "石台模式下触发 6 帧回弹必须立即请求小地图权威校偏"
+    assert hub.floor.navigator.steps_taken < steps_before_bounce, "6 帧回弹应拦截并回退幻影步数"
 
     south_sample = sample_path_opt("sample_south_guardian.png")
     if south_sample is not None:
         img_south = read_image_unicode(south_sample)
         hub.sync_floor(2, 12)
-        hub.relocalize_pending = False
+        hub.floor.relocalize_pending = False
         mock_ctrl.set_image(img_south)
         mock_ctrl.clear_events()
         tasker.post_task("HandleNormalFloorExplore", {"HandleNormalFloorExplore": {"next": []}}).wait()
@@ -400,7 +400,7 @@ def run_test_platform_graph(config: dict[str, Any]) -> bool:
     if se_sample is not None:
         img_se = read_image_unicode(se_sample)
         hub.sync_floor(10, 12)
-        hub.relocalize_pending = False
+        hub.floor.relocalize_pending = False
         mock_ctrl.set_image(img_se)
         mock_ctrl.clear_events()
         tasker.post_task("HandleNormalFloorExplore", {"HandleNormalFloorExplore": {"next": []}}).wait()

@@ -5,8 +5,8 @@
     "rate_limit": 100,
     "timeout": 60000,
     "next": [
-      "HandleMonumentComplete",
       "HandleCombatDefeat",
+      "HandleMonumentComplete",
       "HandleCombatVictory",
       "HandleCombatReroll",
       "HandleCombatFight",
@@ -22,18 +22,8 @@
   },
   "HandleMonumentComplete": {
     "recognition": {
-      "type": "OCR",
-      "param": {
-        "roi": [
-          180,
-          370,
-          380,
-          130
-        ],
-        "expected": [
-          "纪念碑攻略完成"
-        ]
-      }
+      "type": "Custom",
+      "param": { "custom_recognition": "MonumentTitleReco" }
     },
     "action": {
       "type": "Custom",
@@ -146,18 +136,8 @@
   },
   "HandleRoomCompleteModal": {
     "recognition": {
-      "type": "OCR",
-      "param": {
-        "roi": [
-          160,
-          240,
-          400,
-          480
-        ],
-        "expected": [
-          "房间攻略完成"
-        ]
-      }
+      "type": "Custom",
+      "param": { "custom_recognition": "RoomTitleReco" }
     },
     "action": {
       "type": "Custom",

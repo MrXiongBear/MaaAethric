@@ -115,7 +115,7 @@ def run_open_once_controlled(config: dict[str, Any], target_monument: str) -> in
             print(f"[Controlled Verify] 单碑开启前置条件不满足：{reason}，已安全中止（未做任何盲目点击）。")
             return 1
 
-    hub.target_monument_to_open = target_monument
+    hub.session.target_monument_to_open = target_monument
     print(f"[Controlled Verify] 开始单碑开启闭环: {target_monument} (只开不打，确认房间 1 OF 12 后立刻点离开回大地图并停机)...")
     ok, _ = run_task_interruptible(tasker, hub, "OpenSingleMonument")
     from custom.vision_utils import save_image_unicode as _save_u
@@ -158,7 +158,7 @@ def run_clear_once_controlled(config: dict[str, Any], target_monument: str) -> i
                 ok_slot = slot_info["screen"] in ("combat", "monument_room")
             if not ok_slot:
                 recover_to_clean_overworld(tasker, ctrl, hub)
-                hub.target_monument_to_open = target_monument
+                hub.session.target_monument_to_open = target_monument
                 print(f"[ClearOnce] 日常活动无待续槽位，直接开启并进入 {target_monument} 连续攻略 1~12 层...")
                 enter_override = {
                     "ConfirmEnteredRoomAndLeave": {
@@ -187,6 +187,9 @@ def run_clear_once_controlled(config: dict[str, Any], target_monument: str) -> i
             overworld_rounds = 0
         # 必须先真正进过关卡，才允许把「回到大地图」当成通关，防止没进去就宣告通关
         if cur_info["screen"] == "overworld" and entered_level:
+            if hub.session.defeated or not hub.session.completed:
+                print("[ClearOnce] 已返回地图，但没有末层通关记录，不计为成功。")
+                return 1
             out_p = PROJECT_ROOT / "logs" / "smoke" / "live_clear_12f_complete_overworld.png"
             save_image_unicode(out_p, cur_img)
             total_sec = time.time() - t_start
@@ -317,12 +320,12 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
         if wrong_mode or boot_info["sub_state"] == "leave_confirm":
             print("[Startup Detector] 检测到其他模式或退塔确认框，先核实退出结果。")
             if not exit_monument_room_or_abort(ctrl, hub, ocr_items=lambda im: ocr_screen_items(tasker, hub, im)):
-                return hub.fatal_reason
+                return hub.session.fatal_reason
             hub.state.set_current_monument(None)
         else:
             run_task_interruptible(tasker, hub, "ClearActiveMonument")
-            if hub.fatal_reason:
-                return hub.fatal_reason
+            if hub.session.fatal_reason:
+                return hub.session.fatal_reason
         # 当前纪念碑打完退回大地图后，优先进入 Phase 2 检查日常活动槽位是否还有剩余未打纪念碑
         guard_state = recover_to_clean_overworld(tasker, ctrl, hub)
         if guard_state != "overworld":
@@ -355,14 +358,14 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
         """退塔；失败则返回停机原因（调用方直接 return 它），成功返回 None。"""
         if exit_monument_room_or_abort(ctrl, hub, ocr_items=ocr_fn):
             return None
-        return hub.fatal_reason
+        return hub.session.fatal_reason
 
     while True:
         check_stop_signal(hub, tasker)
         if one_round and hub.state.round_state["session_round"] > 1:
             return "已切到第 2 轮，按单轮限制停止，未开启新碑"
-        if hub.fatal_reason:
-            return hub.fatal_reason
+        if hub.session.fatal_reason:
+            return hub.session.fatal_reason
         opened_before = len(hub.state.round_state.get("opened_monuments", []))
         opened_this_round = 0
         entered_slots_this_round = 0
@@ -397,23 +400,23 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                     continue
 
                 print(f"\n[Phase 1] >>> 前往开启纪念碑: {m_name} <<<")
-                hub.target_monument_to_open = m_name
+                hub.session.target_monument_to_open = m_name
                 # 开启失败（误进 13 层普通模式 / 门前浮窗没扫到）时换一个卡片落点重试一次，
                 # 而不是整座碑直接跳过一整轮（2026-12-12 010 首轮：瓦肯、以斯拉就这样被白扔）
-                hub.card_select_offset_px = 0
-                hub.drawer_cooldown_hit = False
+                hub.session.card_select_offset_px = 0
+                hub.session.drawer_cooldown_hit = False
                 ok = False
                 entered_level = False
                 for open_try in range(2):
                     ok, _ = run_task_interruptible(tasker, hub, "OpenSingleMonument")
                     # 进塔后 ModeCheck 发现误进普通模式且退塔失败时，hub 会记下 fatal_reason：
                     # 直接停机，绝不再落进 Phase 2 → Phase 7 无限重开同一座碑
-                    if hub.fatal_reason:
-                        return hub.fatal_reason
+                    if hub.session.fatal_reason:
+                        return hub.session.fatal_reason
                     if ok:
                         opened_this_round += 1
                         break
-                    if hub.drawer_cooldown_hit:
+                    if hub.session.drawer_cooldown_hit:
                         print(f"[Phase 1] {m_name} 抽屉显示仍在冷却，本次不再重试。")
                         break
                     guard_state = recover_to_clean_overworld(tasker, ctrl, hub)
@@ -424,12 +427,12 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                         entered_level = True
                         break
                     if open_try == 0:
-                        hub.card_select_offset_px = CARD_SELECT_RETRY_OFFSET_PX
+                        hub.session.card_select_offset_px = CARD_SELECT_RETRY_OFFSET_PX
                         print(
                             f"[Phase 1] {m_name} 第 1 次开启失败，卡片落点下移 "
                             f"{CARD_SELECT_RETRY_OFFSET_PX}px 重试一次..."
                         )
-                hub.card_select_offset_px = 0
+                hub.session.card_select_offset_px = 0
                 if ok is False and not entered_level:
                     print(f"[Phase 1] {m_name} 两次开启均未成功，安全复位大地图后继续下一座。")
                 if entered_level:
@@ -479,20 +482,18 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                         continue
                     print("[Phase 2-6] 检测到已在纪念碑内部，直接继续攻略...")
                     entered_slots_this_round += 1
-                    t_clear = time.time()
                     run_task_interruptible(tasker, hub, "ClearActiveMonument")
-                    clear_secs = time.time() - t_clear
                     _, after_info = inspect_live_screen(tasker, ctrl, hub)
                     stalled = (
-                        clear_secs < 60.0
-                        and after_info["screen"] in ("combat", "monument_room")
+                        after_info["screen"] in ("combat", "monument_room")
+                        and not hub.session.defeated
                     )
                     fast_return_streak = fast_return_streak + 1 if stalled else 0
                     if fast_return_streak >= 6:
                         cur_name = hub.state.round_state.get("current_monument") or cur_m
                         print(
                             f"[Phase 2-6][卡死熔断] {cur_name} 连续 {fast_return_streak} 次在"
-                            f"纪念碑内部 <60s 空转未推进（楼层号疑似无法识别），强制退塔并记为失败跳过。"
+                            f"纪念碑内部空转未推进，强制退塔并记为失败跳过。"
                         )
                         if cur_name:
                             hub.state.mark_monument_failed(cur_name)

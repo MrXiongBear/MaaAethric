@@ -89,13 +89,13 @@ def run_test_008(config: dict[str, Any]) -> bool:
 
     # [3c] 防抖记忆 + 退塔清上下文：跨碑残留必须被清掉
     hub_g = offline_hub(config)
-    hub_g.last_floor_num = 3
+    hub_g.floor.last_floor_num = 3
     frames, secs = hub_g.note_floor_reading(11)
     assert frames == 1 and secs >= 0.0, (frames, secs)
     assert hub_g.note_floor_reading(11)[0] == 2, "同一读数连续出现必须累加"
     assert hub_g.note_floor_reading(3)[0] == 1, "换了读数必须从 1 重新计数"
     hub_g.forget_floor_context()
-    assert hub_g.last_floor_num == 0 and hub_g.floor_reading_frames == 0 and hub_g.floor_reading_value == 0
+    assert hub_g.floor.last_floor_num == 0 and hub_g.floor.floor_reading_frames == 0 and hub_g.floor.floor_reading_value == 0
     print("  [3c] 防抖计数按读数连续帧累加；退塔/开新碑清空楼层上下文 [PASS]")
 
     # [3b] 总层数锁定：同碑内 OCR 把 13 读成 12 时不采信
@@ -185,7 +185,7 @@ def run_test_009(config: dict[str, Any]) -> bool:
     mock_ctrl = MockScreenshotController()
     _, _, _tasker, hub = build_maa_engine(config, controller=mock_ctrl)
     act = ExploreNormalFloorAct(hub)
-    nav = hub.navigator
+    nav = hub.floor.navigator
     nav.reset(2)
     room_frame = ensure_720p(read_image_unicode(sample_path("nav_still_before.png")))
     # 合成「同层清完怪」的小地图帧：把 123032 的绿描边整块 inpaint 掉，石台与玩家位置不变
@@ -194,9 +194,9 @@ def run_test_009(config: dict[str, Any]) -> bool:
     )
     assert detect_minimap_green_monsters(cleared_frame)["green_pixels"] == 0
 
-    hub.post_battle_check_pending = False
+    hub.floor.post_battle_check_pending = False
     assert act._should_verify_after_battle(nav, None) is False, "没打完怪不该开图"
-    hub.post_battle_check_pending = True
+    hub.floor.post_battle_check_pending = True
     nav.monster_platforms = {0: [(240, 579)]}
     nav.platforms = {6: {"center": (252, 900)}, 0: {"center": (240, 579)}}
     nav.platform_graph = {6: {"up": 3}, 3: {"down": 6}, 0: {}}
@@ -221,7 +221,7 @@ def run_test_009(config: dict[str, Any]) -> bool:
     opens = [(e.x, e.y) for e in mock_ctrl.events if e.kind == "click"]
     assert opens == [(415, 1068), (360, 1185), (415, 1068), (360, 1185)], f"应开图 2 次，实际点击 {opens}"
     assert nav.minimap_verified_clear is True, "首帧 0 怪 + 补第 2 帧后应确认清层"
-    assert hub.post_battle_check_pending is False, "核图后必须清掉待核标记，避免反复开图"
+    assert hub.floor.post_battle_check_pending is False, "核图后必须清掉待核标记，避免反复开图"
     mock_ctrl.on_click_hook = None
     print("  [4] 战后核图：开图 2 次（首帧 0 怪就地补第 2 帧）即确认清层，不再横跳 [PASS]")
 
@@ -243,20 +243,20 @@ def run_test_010(config: dict[str, Any]) -> bool:
     img_combat = read_image_unicode(sample_path("ut_combat_2summons.png"))
 
     # [2] 长按其实已生效、画面已是战斗指令面板：绝不再补按（009 run2 第 5 层在这里连按 42 次）
-    hub.press_to_fight_not_ready_streak = 2
-    hub.press_to_fight_suppressed_until = 0.0
+    hub.battle.press_to_fight_not_ready_streak = 2
+    hub.battle.press_to_fight_suppressed_until = 0.0
     mock_ctrl.set_image(img_combat)
     mock_ctrl.clear_events()
     job_guard = tasker.post_task("TestPressToFightGuard").wait()
     lp_guard = [ev for ev in mock_ctrl.events if ev.kind == "long_press"]
     assert job_guard.succeeded and not lp_guard, f"已在战斗面板时不得补按: {mock_ctrl.events}"
-    assert hub.press_to_fight_not_ready_streak == 0, "进了战斗面板必须清零连击计数"
+    assert hub.battle.press_to_fight_not_ready_streak == 0, "进了战斗面板必须清零连击计数"
     print("  [2] 画面已是战斗指令面板 -> 0 次补按，连击计数清零 [PASS]")
 
     # [3] 连续 3 次长按后技能栏仍未就绪（mock 下 wait_for_combat_panel 立即返回 False）：第 3 次必须中止
-    hub.press_to_fight_not_ready_streak = 0
-    hub.press_to_fight_suppressed_until = 0.0
-    hub.relocalize_pending = False
+    hub.battle.press_to_fight_not_ready_streak = 0
+    hub.battle.press_to_fight_suppressed_until = 0.0
+    hub.floor.relocalize_pending = False
     mock_ctrl.set_image(img_confirm)
     press_count = 0
     for i in range(1, PRESS_TO_FIGHT_MAX_NOT_READY + 1):
@@ -266,22 +266,22 @@ def run_test_010(config: dict[str, Any]) -> bool:
         assert job.succeeded and len(lp) == 1, f"第 {i} 次应恰好长按 1 次: {mock_ctrl.events}"
         press_count += len(lp)
         if i < PRESS_TO_FIGHT_MAX_NOT_READY:
-            assert hub.press_to_fight_not_ready_streak == i, hub.press_to_fight_not_ready_streak
-            assert hub.press_to_fight_suppressed_until == 0.0, "未到上限不得熔断"
+            assert hub.battle.press_to_fight_not_ready_streak == i, hub.battle.press_to_fight_not_ready_streak
+            assert hub.battle.press_to_fight_suppressed_until == 0.0, "未到上限不得熔断"
     assert press_count == PRESS_TO_FIGHT_MAX_NOT_READY, press_count
-    assert hub.press_to_fight_suppressed_until > time.time(), "第 3 次后必须进入熔断抑制"
-    assert hub.press_to_fight_not_ready_streak == 0, "熔断后连击计数必须清零"
-    assert hub.relocalize_pending is True, "熔断后必须请求重定位，退回房间重扫标签"
-    assert hub.press_to_fight_suppress_sec == PRESS_TO_FIGHT_SUPPRESS_SEC * 2, (
-        f"熔断后抑制时长必须递进，实际 {hub.press_to_fight_suppress_sec}"
+    assert hub.battle.press_to_fight_suppressed_until > time.time(), "第 3 次后必须进入熔断抑制"
+    assert hub.battle.press_to_fight_not_ready_streak == 0, "熔断后连击计数必须清零"
+    assert hub.floor.relocalize_pending is True, "熔断后必须请求重定位，退回房间重扫标签"
+    assert hub.battle.press_to_fight_suppress_sec == PRESS_TO_FIGHT_SUPPRESS_SEC * 2, (
+        f"熔断后抑制时长必须递进，实际 {hub.battle.press_to_fight_suppress_sec}"
     )
     print(
         f"  [3] 连按 {PRESS_TO_FIGHT_MAX_NOT_READY} 次未进战 -> 立即熔断、请求重定位、"
-        f"抑制时长递进到 {hub.press_to_fight_suppress_sec:.0f}s [PASS]"
+        f"抑制时长递进到 {hub.battle.press_to_fight_suppress_sec:.0f}s [PASS]"
     )
 
     # [4] 熔断期内识别器直接不命中：绝不再长按（把抑制窗口拉长到超过单次任务重试窗口）
-    hub.press_to_fight_suppressed_until = time.time() + 40.0
+    hub.battle.press_to_fight_suppressed_until = time.time() + 40.0
     mock_ctrl.clear_events()
     t_supp = time.time()
     tasker.post_task("TestPressToFightConfirm").wait()
@@ -290,14 +290,14 @@ def run_test_010(config: dict[str, Any]) -> bool:
     print(f"  [4] 熔断期内「长按进入战斗」识别器不命中 -> 0 次长按（{time.time() - t_supp:.1f}s 空转）[PASS]")
 
     # [5] 抑制到期后恢复识别，长按照常发生
-    hub.press_to_fight_suppressed_until = 0.0
-    hub.press_to_fight_suppress_sec = PRESS_TO_FIGHT_SUPPRESS_SEC
+    hub.battle.press_to_fight_suppressed_until = 0.0
+    hub.battle.press_to_fight_suppress_sec = PRESS_TO_FIGHT_SUPPRESS_SEC
     mock_ctrl.clear_events()
     job_resume = tasker.post_task("TestPressToFightConfirm").wait()
     lp_resume = [ev for ev in mock_ctrl.events if ev.kind == "long_press"]
     assert job_resume.succeeded and len(lp_resume) == 1, "抑制到期后必须恢复长按"
-    hub.press_to_fight_suppressed_until = 0.0
-    hub.press_to_fight_not_ready_streak = 0
+    hub.battle.press_to_fight_suppressed_until = 0.0
+    hub.battle.press_to_fight_not_ready_streak = 0
     print(f"  [5] 抑制到期后恢复识别：长按 ({lp_resume[0].x},{lp_resume[0].y}) {lp_resume[0].duration}ms [PASS]")
 
     # [6] 双选项卡片落点：开启失败重试时下移，且不越出面板底部
@@ -366,7 +366,7 @@ def run_test_010(config: dict[str, Any]) -> bool:
     applied = apply_mode({}, BASE_DIR)
     assert applied["mode_id"] == "event_monument_12f", applied.get("mode_id")
     assert applied["monument"]["monument_order"] == mode["monument_order"], applied["monument"]
-    assert hub.expected_floors == 12 and hub.total_floors == 12, (hub.expected_floors, hub.total_floors)
+    assert hub.expected_floors == 12 and hub.floor.total_floors == 12, (hub.expected_floors, hub.floor.total_floors)
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_root = Path(tmpdir)

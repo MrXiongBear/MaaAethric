@@ -73,9 +73,9 @@ def run_test_combat(config: dict[str, Any]) -> bool:
     ex, ey = mock_ctrl.events[0].x, mock_ctrl.events[0].y
     print(
         f"      MaaFramework Pipeline 决策: <3 触发逃跑重进，点击「逃跑」@ ({ex}, {ey}), "
-        f"reroll_count={hub.reroll_count} [PASS]"
+        f"reroll_count={hub.battle.reroll_count} [PASS]"
     )
-    assert 30 <= ex <= 350 and 1150 <= ey <= 1265 and hub.reroll_count == 1
+    assert 30 <= ex <= 350 and 1150 <= ey <= 1265 and hub.battle.reroll_count == 1
 
     # ITEM-2 默认值回归：enable_summon_check=False 时，同样的 2 召唤物开局必须直接打「堡垒 III」，禁止逃跑重随
     assert config.get("combat", {}).get("enable_summon_check") is False, "config 默认必须关闭召唤物检测"
@@ -88,17 +88,17 @@ def run_test_combat(config: dict[str, Any]) -> bool:
     nx, ny = mock_ctrl.events[0].x, mock_ctrl.events[0].y
     print(
         f"  [3b] 默认关闭召唤物检测: 2 召唤物开局直接开打「堡垒 III」@ ({nx}, {ny}), "
-        f"reroll_count={hub.reroll_count}（零逃跑重随）[PASS]"
+        f"reroll_count={hub.battle.reroll_count}（零逃跑重随）[PASS]"
     )
     assert 30 <= nx <= 350 and 1020 <= ny <= 1145, f"应为技能点击而非逃跑: ({nx}, {ny})"
-    assert hub.reroll_count == 0, "默认关闭时不得触发逃跑重随"
+    assert hub.battle.reroll_count == 0, "默认关闭时不得触发逃跑重随"
 
     mock_ctrl.set_image(img_vic)
     mock_ctrl.clear_events()
     tasker.post_task("TestCombatSingleStep").wait()
     vx, vy = mock_ctrl.events[-1].x, mock_ctrl.events[-1].y
-    print(f"  [4] 胜利结算页检测: 点击绿色「继续」@ ({vx}, {vy}), reroll_count={hub.reroll_count} [PASS]")
-    assert hub.reroll_count == 0 and 200 <= vx <= 520 and 1100 <= vy <= 1200
+    print(f"  [4] 胜利结算页检测: 点击绿色「继续」@ ({vx}, {vy}), reroll_count={hub.battle.reroll_count} [PASS]")
+    assert hub.battle.reroll_count == 0 and 200 <= vx <= 520 and 1100 <= vy <= 1200
 
     print("========== [TEST COMBAT] 全部断言通过！ ==========\n")
     return True
@@ -207,7 +207,7 @@ def run_test_floor(config: dict[str, Any]) -> bool:
     print(f"  [2] 小地图绿边怪残留检测: 有怪={det_has['has_remaining']}, 无怪={det_clr['has_remaining']} [PASS]")
 
     # 3. 验证房间 5 精准点击「镇守者」跳过地面「宝箱」
-    hub.navigator.reset(5)
+    hub.floor.navigator.reset(5)
     mock_ctrl.set_image(img_f5)
     mock_ctrl.clear_events()
     tasker.post_task("HandleNormalFloorExplore", {"HandleNormalFloorExplore": {"next": []}}).wait()
@@ -224,7 +224,8 @@ def run_test_floor(config: dict[str, Any]) -> bool:
     img_ezra_modal[:500, :] = img_modal[:500, :]
     img_ezra_modal[578:1130, :] = img_modal[500:1052, :]  # 模拟多2行祝福整体下推 +78px (长按进入移至 y=1043~1072)
     img_ezra_modal[1130:, :] = img_modal[1130:, :]
-    mock_ctrl.set_image_sequence([img_ezra_modal, img_ezra_modal, img_ezra_modal, img_f1])
+    mock_ctrl.set_image(img_ezra_modal)
+    mock_ctrl.after_long_press = img_f1
     mock_ctrl.clear_events()
     ok_m, _ = run_task_interruptible(
         tasker,
@@ -396,12 +397,12 @@ def run_test_press_confirm(config: dict[str, Any]) -> bool:
             monument_order=hub.monument_order,
             four_paths=hub.four_paths,
         )
-        hub.target_monument_to_open = hub.monument_order[0]
+        hub.session.target_monument_to_open = hub.monument_order[0]
         overworld = read_image_unicode(sample_path("屏幕截图 2026-12-10 121550.png"))
         confirm = read_image_unicode(sample_path("sample_leave_confirm.png"))
         floors = []
         def on_leave(x, y):
-            floors.append(hub.last_floor_num)
+            floors.append(hub.floor.last_floor_num)
             return confirm if x < 100 else overworld
         mock_ctrl.on_click_hook = on_leave
         job4 = tasker.post_task("TestEntryRoomAnyFloor").wait()
@@ -409,7 +410,7 @@ def run_test_press_confirm(config: dict[str, Any]) -> bool:
         clicks = [ev for ev in mock_ctrl.events if ev.kind == "click"]
         remaining = hub.state.get_remaining_cooldown(hub.monument_order[0])
         entered_floor = floors[0]
-        assert hub.last_floor_num == 0 and len(clicks) == 2
+        assert hub.floor.last_floor_num == 0 and len(clicks) == 2
         assert job4.succeeded, "「房间 2 OF 12」进塔识别节点执行失败"
         assert entered_floor == 2, f"楼层解析异常: {entered_floor}"
         assert clicks and abs(clicks[0].x - 53) <= 8 and abs(clicks[0].y - 148) <= 8, f"未点击左上「离开」: {clicks}"
