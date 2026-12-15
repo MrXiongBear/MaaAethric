@@ -40,6 +40,7 @@ from custom.engine import (
 )
 from custom.modes import DEFAULT_MODE, LOCAL_RAID, list_modes, load_mode
 from custom.monument_entry import CARD_SELECT_RETRY_OFFSET_PX
+from custom.monument_guard import GuardError, MonumentGuard
 from custom.runtime import RuntimeHub
 from custom.screen_state import exit_monument_room_or_abort, is_wrong_monument_mode
 from custom.vision_utils import imwrite_utf8, save_image_unicode
@@ -65,6 +66,23 @@ def run_probe_live(config: dict[str, Any]) -> bool:
     return True
 
 
+def prepare_monument(tasker, ctrl, hub, info):
+    """从地图开碑或接管日常槽位前先核对职业。塔内不能切职，回图后再检查。"""
+    if hub.session.summoner_verified or info["screen"] in ("combat", "monument_room"):
+        return info
+    if info["screen"] != "overworld":
+        result = recover_to_clean_overworld(tasker, ctrl, hub)
+        if result == "in_level":
+            return inspect_live_screen(tasker, ctrl, hub)[1]
+        if result != "overworld":
+            raise GuardError("检查召唤师前未回到大地图")
+    MonumentGuard(ctrl, hub, lambda im: ocr_screen_items(tasker, hub, im)).ensure_summoner()
+    # 从日常弹窗启动的会话仍优先续打，由日常节点重新打开槽位。
+    if info["screen"] == "daily_modal":
+        return info
+    return dict(info, screen="overworld", sub_state="", floor=None)
+
+
 def run_open_once_controlled(config: dict[str, Any], target_monument: str) -> int:
     """受控单步实机验证（不开启无人值守死循环）：
     - 若当前已在战斗或纪念碑房间内：演示开机自检接管单步/单层后安全停止；
@@ -73,6 +91,7 @@ def run_open_once_controlled(config: dict[str, Any], target_monument: str) -> in
     print(f"\n========== [CONTROLLED VERIFY] 受控单步实机验证 (目标={target_monument}) ==========")
     _, ctrl, tasker, hub = build_maa_engine(config, controller=None)
     img, info = inspect_live_screen(tasker, ctrl, hub)
+    info = prepare_monument(tasker, ctrl, hub, info)
     print(f"[Startup Detector] 当前画面自检: screen={info['screen']}, sub_state={info['sub_state']}, floor={info['floor']}")
 
     if info["screen"] in ("combat", "monument_room"):
@@ -140,6 +159,7 @@ def run_clear_once_controlled(config: dict[str, Any], target_monument: str) -> i
     _, ctrl, tasker, hub = build_maa_engine(config, controller=None)
     t_start = time.time()
     img, info = inspect_live_screen(tasker, ctrl, hub)
+    info = prepare_monument(tasker, ctrl, hub, info)
     hub.state.begin_session(resume_active=info["screen"] in ("combat", "monument_room"),
                             lifetime_s=hub.monument_lifetime_s)
     print(f"[Startup Detector] 当前画面自检: screen={info['screen']}, sub_state={info['sub_state']}, floor={info['floor']}")
@@ -300,6 +320,7 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
     # 每次新起 bot 进程 = 新一次挂机会话：轮次从「第 1 轮」重新计数、本次通关次数清零。
     # 冷却计时器（monument_timers.json）与历史累计通关次数保持不变，重启不丢真实冷却。
     _, boot_info = inspect_live_screen(tasker, ctrl, hub)
+    boot_info = prepare_monument(tasker, ctrl, hub, boot_info)
     boot_scr = boot_info["screen"]
     boot_floor = boot_info.get("floor") or (0, 0)
     wrong_mode = is_wrong_monument_mode(boot_floor[1], hub.expected_floors)
@@ -471,6 +492,8 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
 
                 # 若不在 daily_modal 则确保处于干净大地图再找右侧日常活动圆标
                 _, cur_info = inspect_live_screen(tasker, ctrl, hub)
+                if not hub.session.summoner_verified:
+                    cur_info = prepare_monument(tasker, ctrl, hub, cur_info)
                 if cur_info["screen"] in ("combat", "monument_room"):
                     cur_m = hub.state.round_state.get("current_monument")
                     if restricted and not hub.state.slot_allowed(cur_m) and not hub.state.is_monument_done_or_skipped(cur_m):
@@ -604,7 +627,7 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
         else:
             empty_round_streak = 0
 
-        # ---------- 阶段 7：1 小时独立冷却计时器与无人值守循环 ----------
+        # ---------- 阶段 7：独立冷却计时器与无人值守循环 ----------
         print("\n[Phase 7] 本轮纪念碑已处理完毕，进入独立冷却监控...")
         while True:
             cds = hub.state.get_all_cooldowns()
@@ -774,6 +797,9 @@ def main() -> int:
             return run_open_once_controlled(config, args.open_once.strip())
         exit_reason = run_unattended_loop(config, reset_state=args.reset_state, one_round=args.one_round)
         print(f"\n[Exit] 无人值守主循环结束：{exit_reason}。状态已安全保存至 state/ 目录。")
+    except GuardError as exc:
+        print(f"[Guard] 检查未通过，已停机。{exc}")
+        return 1
     except (KeyboardInterrupt, GracefulStopRequested) as exc:
         print(f"\n[Exit] 脚本已优雅停机 ({exc})，状态已安全保存至 state/ 目录。")
         if args.clear_once:

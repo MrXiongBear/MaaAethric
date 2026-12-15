@@ -73,6 +73,8 @@ def run_selected(args, config):
     if args.test_013 or args.test_all:
         run_test_013(config)
         run_settlement(config)
+        from tests.monument_guard import run_guard_tests
+        run_guard_tests(config)
         ran_any_test = True
     if args.test_raid or args.test_all:
         from tests.local_raid import run_local_raid

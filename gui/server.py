@@ -720,6 +720,7 @@ def collect_monuments() -> dict[str, Any]:
                 "opened_this_round": name in (rnd.get("opened_monuments") or []),
                 "status": status,
                 "remaining": round(remaining, 1),
+                "cooldown_source": info.get("source", "estimate"),
                 "cooldown_seconds": max(cooldown, float(info.get("synced_remaining") or 0)),
                 "opened_iso": (info.get("opened_iso") or "") if 0 < opened_at <= now else "",
                 "path": path_map.get(name) or "",

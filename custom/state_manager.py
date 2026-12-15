@@ -1,7 +1,7 @@
 """状态与计时器持久化模块。
 
 负责管理：
-1. state/monument_timers.json：4 座纪念碑独立 1 小时（默认 3600s）冷却计时器。
+1. state/monument_timers.json：按碑保存开碑时间与游戏刷新截止时间。
 2. state/round_state.json：当前轮次开启进度、通关/翻车跳过记录，以及 4 条之路不重复分配（used_paths）。
 所有 JSON 文件严格采用 UTF-8 无 BOM 编码落盘，支持中断重启恢复。
 """
@@ -182,7 +182,7 @@ class StateManager:
         self.save_timers()
         self.save_round_state()
 
-    # -------------------- 独立 1 小时冷却计时器 --------------------
+    # -------------------- 独立冷却计时器 --------------------
 
     def at_limit(self):
         return bool(self.entry_limit and self.round_state["session_entries"] >= self.entry_limit)
@@ -226,7 +226,7 @@ class StateManager:
         info = self.timers.get("monuments", {}).get(monument_name, {})
         return remaining_seconds(info, self.cooldown_seconds, cur)
 
-    def sync_remaining_from_game(self, monument_name: str, remaining_seconds: float) -> float:
+    def sync_remaining_from_game(self, monument_name: str, remaining_seconds: float, *, source="drawer") -> float:
         """返回抽屉同步的到期时间。长冷却不能倒推出未来的开启时间，影响日常槽位排序。"""
         remaining = max(0.0, float(remaining_seconds))
         if remaining <= 0.0:
@@ -235,7 +235,9 @@ class StateManager:
         info = self.timers["monuments"].setdefault(monument_name, {})
         if float(info.get("opened_at") or 0) > now:
             info.update(opened_at=0.0, opened_iso="")
-        info.update(cooldown_until=now + remaining, synced_remaining=remaining)
+        if source == "drawer" and info.get("source") == "detail" and info.get("cooldown_until", 0) > now:
+            return info["cooldown_until"]
+        info.update(cooldown_until=now + remaining, synced_remaining=remaining, source=source)
         self.save_timers()
         return info["cooldown_until"]
 

@@ -271,7 +271,10 @@ function paintRows() {
     cells[2].querySelector('span').textContent = route.hidden ? it.path : '';
     cells[3].textContent = it.opened_iso?.slice(11, 19) || '—';
     cells[3].title = (it.opened_iso || '').replace('T', ' ');
-    cells[4].textContent = remaining ? fmtSeconds(remaining) : '—';
+    const exact = it.cooldown_source === 'detail';
+    cells[4].textContent = remaining ? (exact ? '' : '约 ') + fmtSeconds(remaining) : '—';
+    cells[4].title = !remaining ? '' : exact ? '按纪念碑详情刷新时间倒计时（精度为分钟）' :
+      it.cooldown_source === 'drawer' ? '地点列表只显示粗略时间' : '估算时间，进碑前再核对';
     cells[5].textContent = it.session_clears ?? 0;
     cells[6].textContent = it.total_clears ?? 0;
   });
@@ -436,6 +439,9 @@ function briefEvent(line) {
   if (kind === 'is-err') return ['异常', text, kind];
   if (line.kind === 'test_all') return ['自检', text, kind];
   if (text.startsWith('[本地副本] ')) return ['副本', text.slice(7), kind];
+  if (text.startsWith('[Guard] ')) return ['检查', text.slice(8), kind];
+  if (text.startsWith('[Timer] ')) return ['冷却', text.slice(8), kind];
+  if (text.startsWith('[Defeat] ')) return ['战败', text.slice(9), 'is-warn'];
   let m;
   if ((m = text.match(FLOOR_ENTRY))) return ['探索', '进入第 ' + m[1] + ' 层', 'is-info'];
   if ((m = text.match(/^\[FloorSummary\] 房间 (\d+) OF \d+ 结束.*用时=([\d.]+)s/))) {

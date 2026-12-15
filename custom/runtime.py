@@ -33,6 +33,7 @@ class BattleContext:
 @dataclass(slots=True)
 class SessionContext:
     is_live: bool = True
+    summoner_verified: bool = False
     target_monument_to_open: Optional[str] = None
     card_select_offset_px: int = 0
     drawer_cooldown_hit: bool = False

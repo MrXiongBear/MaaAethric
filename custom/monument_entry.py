@@ -1,6 +1,7 @@
 """活动卡定位、进碑和计时。"""
 from __future__ import annotations
 from custom.modals import button_point
+from custom.monument_guard import GuardError, MonumentGuard
 from custom.rules import CARD_ENTER_ROI, CARD_TITLE_ROI, CARD_ABOVE_ENTER, DOUBLE_CARD_COLOR_ROI
 
 import cv2
@@ -377,7 +378,7 @@ class SelectEventCardAndOpenAct(CustomAction):
 
 
 class RecordTimerAndLeaveAct(CustomAction):
-    """阶段 1：确认进入纪念碑房间（任意楼层，可能是续打的 2~12 层）后立刻记录独立 1 小时计时器，
+    """阶段 1：进碑后立即保存开启时间，退出后从详情核对实际冷却，
     不选四路直接点左上「离开」。
     """
 
@@ -417,7 +418,7 @@ class RecordTimerAndLeaveAct(CustomAction):
             ts = self.hub.state.record_monument_opened(m_name)
             print(
                 f"[Timer] {m_name} 已确认开启（房间 {self.hub.floor.last_floor_num or 1} OF {self.hub.floor.total_floors}），"
-                f"独立 1 小时冷却计时启动 (ts={int(ts)})！"
+                f"已记录开启时间，退回地图后检查刷新时间 (ts={int(ts)})"
             )
         smoke_dir = self.hub.project_root / "logs" / "smoke"
         smoke_dir.mkdir(parents=True, exist_ok=True)
@@ -426,6 +427,14 @@ class RecordTimerAndLeaveAct(CustomAction):
             ensure_720p(ctrl.post_screencap().wait().get()),
         )
 
-        return exit_monument_room_or_abort(
+        left = exit_monument_room_or_abort(
             ctrl, self.hub, ocr_items=lambda im: run_ocr_items(context, im, roi=(0, 300, 720, 620))
         )
+        if left and m_name and self.hub.session.is_live:
+            try:
+                MonumentGuard(ctrl, self.hub, lambda im: run_ocr_items(
+                    context, im, roi=(0, 0, 720, 1280))).sync_door_timer(m_name)
+            except GuardError as exc:
+                self.hub.mark_fatal(str(exc))
+                return False
+        return left

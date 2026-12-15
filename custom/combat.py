@@ -544,6 +544,22 @@ class CombatCastFortressAct(CustomAction):
         return True
 
 
+def gear_continue(frame, title):
+    """苦难装备页触点会盖住继续文字，只在明确的装备结算页寻找唯一绿色宽按钮。"""
+    if ("已获苦难装备" not in title or defeat_text(title)
+            or any(w in title for w in (ROOM_WORD, COMPLETE_WORD, DAILY_REWARD_TITLE, "复活"))):
+        return None
+    x, y, w, h = BUTTONS["continue"][1]
+    crop = frame[y:y+h, x:x+w]
+    b, g, r = cv2.split(crop.astype(np.int16))
+    mask = ((g > 83) & (g-r > 15) & (g-b > 14) & (abs(r-b) < 28)).astype(np.uint8)
+    _, _, boxes, _ = cv2.connectedComponentsWithStats(mask)
+    centers = [(x+u+width//2, y+v+height//2) for u,v,width,height,area in boxes[1:]
+               if 318 <= width <= 475 and 66 <= height <= 124 and area > width*height*.78
+               and abs(u+width//2-w//2) < 40]
+    return tuple(map(int, centers[0])) if len(centers) == 1 else None
+
+
 class CombatVictoryContinueAct(CustomAction):
     """阶段 6：战斗「胜利!」后重置重随计数并点击底部绿色「继续」。"""
 
@@ -576,10 +592,10 @@ class CombatVictoryContinueAct(CustomAction):
             ):
                 return False
             items = run_ocr_items(context, frame, roi=BUTTONS["continue"][1])
-            pt = button_point("continue", items, frame, self.hub.templates_dir)
+            pt = button_point("continue", items, frame, self.hub.templates_dir) or gear_continue(frame, title)
             return pt is not None
 
-        found, img = wait_until(ctrl, self.hub, resolved, max_wait=1.6, interval=0.12, first_frame=img)
+        found, img = wait_until(ctrl, self.hub, resolved, max_wait=5, interval=0.18, first_frame=img)
         if self.hub.should_stop():
             return False
         if not found:
@@ -603,7 +619,7 @@ class CombatVictoryContinueAct(CustomAction):
             ctrl,
             self.hub,
             dismissed,
-            max_wait=1.2,
+            max_wait=6,
             interval=0.15,
         )
         return True
@@ -625,7 +641,12 @@ class CombatDefeatSkipAct(CustomAction):
         read = lambda frame: run_ocr_items(context, frame, roi=(0, 0, 720, 1280))
         # 两个相继出现的结算页都可能有“继续”。只在本帧有战败证据时操作。
         img = ensure_720p(ctrl.post_screencap().wait().get())
-        for attempt in range(4):
+        # 动画等待与实际点击分别计数。刚回到碑门前时地图可见，底部按钮可能仍没出现。
+        deadline = time.monotonic() + 14
+        clicks = 0
+        last_button = None
+        last_click = 0.0
+        while time.monotonic() < deadline:
             if hub.should_stop():
                 return False
             items = read(img)
@@ -633,20 +654,30 @@ class CombatDefeatSkipAct(CustomAction):
             if not defeat_text(text):
                 if is_clean_overworld_image(img, hub.templates_dir):
                     break
-                if attempt and has_leave_room_button(img, hub.templates_dir):
+                if clicks and has_leave_room_button(img, hub.templates_dir) and "房间" in text and "继续" not in text:
                     if exit_monument_room(ctrl, hub, ocr_items=read):
                         img = ensure_720p(ctrl.post_screencap().wait().get())
                         break
-                if attempt and hub.sleep(0.4):
+                    return unknown_modal(hub, img, read, "战败退塔失败")
+                if hub.sleep(0.32):
                     img = ensure_720p(ctrl.post_screencap().wait().get())
                     continue
-                return unknown_modal(hub, img, read, "战败页已变化，未确认返回")
-            if hub.session.is_live:
-                imwrite_utf8(hub.project_root / "logs" / "smoke" / f"defeat_step_{attempt}.png", img)
+                return False
             point = button_point("defeat", items, img, hub.templates_dir)
             if not point or "复活" in text:
                 return unknown_modal(hub, img, read, "战败页没有安全的继续按钮")
-            print(f"[Defeat] {name or '未知纪念碑'} 战败，点击继续 {point}，第 {attempt+1} 次")
+            if clicks >= 4:
+                break
+            if last_button and abs(last_button[1]-point[1]) < 35 and time.monotonic()-last_click < 2:
+                if not hub.sleep(.32):
+                    return False
+                img = ensure_720p(ctrl.post_screencap().wait().get())
+                continue
+            if hub.session.is_live:
+                imwrite_utf8(hub.project_root / "logs" / "smoke" / f"defeat_step_{clicks}.png", img)
+            clicks += 1
+            last_button, last_click = point, time.monotonic()
+            print(f"[Defeat] {name or '未知纪念碑'} 战败，点击继续 {point}，第 {clicks} 次")
             ctrl.post_click(*point).wait()
             if not hub.sleep(0.75):
                 return False

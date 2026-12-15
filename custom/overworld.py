@@ -11,6 +11,7 @@ from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 from typing import Any, Optional
 from custom.monument_entry import SelectEventCardAndOpenAct
+from custom.monument_guard import GuardError, MonumentGuard, has_banner
 from custom.runtime import (
     RuntimeHub,
     avoid_bottom_buttons,
@@ -401,6 +402,17 @@ class TravelToMonumentAct(CustomAction):
         # ITEM-009：浮窗可能出现在屏幕任意位置（狄蜜特实测偏到右上角），
         # 原来只扫 x∈[50,700] y∈[30,690]，浮窗一靠边就漏读 -> 判成"没到门口"
         items = run_ocr_items(context, img, roi=(0, 0, 720, 1280))
+        if any("世界副本已完成" in t.replace(" ", "") and b[1] < 118 for t, b, _ in items):
+            guard = MonumentGuard(context.tasker.controller, self.hub,
+                                  lambda im: run_ocr_items(context, im, roi=(0, 0, 720, 1280)))
+            try:
+                f = guard.clear_notices(guard.see(img))
+                if not guard.world(f) or has_banner(f):
+                    return None
+                items = guard.items
+            except GuardError as exc:
+                self.hub.mark_fatal(str(exc))
+                return None
         return pick_floating_tag_center(items, short_kw)
 
     def _is_at_monument(self, context: Context, img: np.ndarray, monument_name: str) -> bool:
@@ -416,6 +428,8 @@ class TravelToMonumentAct(CustomAction):
         2. 彻底排除自动寻路途中穿过门前时的瞬时闪现（移动中 0.6s 浮窗框位移 >60px，停稳时位移 <=10px）。
         """
         pt_prev = self._find_monument_floating_tag(context, img, monument_name)
+        if self.hub.session.fatal_reason:
+            return False
         if pt_prev is None:
             # ITEM-007：以斯拉等碑的寻路终点落在门内，游戏会直接弹「进门双选项」而不再显示
             # 「点击进入」浮窗；这种画面同样是「已到门前」，不能按未到达处理
@@ -952,6 +966,8 @@ class TravelToMonumentAct(CustomAction):
         if self._confirm_stationary_at_monument(context, ctrl, cur, monument_name):
             print(f"[Travel] 已位于 {monument_name} 门前。")
             return True
+        if self.hub.session.fatal_reason:
+            return False
 
         # 1. 点击右下角「地图」打开世界地图，并通过统一判定器轮询确认世界地图已打开
         ctrl.post_click(642, 1185).wait()
