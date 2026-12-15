@@ -41,6 +41,7 @@ from custom.engine import (
 from custom.modes import DEFAULT_MODE, LOCAL_RAID, list_modes, load_mode
 from custom.monument_entry import CARD_SELECT_RETRY_OFFSET_PX
 from custom.monument_guard import GuardError, MonumentGuard
+from custom.supervisor import STALLED, finish, pulse, recovering, run_id, run_supervised
 from custom.runtime import RuntimeHub
 from custom.screen_state import exit_monument_room_or_abort, is_wrong_monument_mode
 from custom.vision_utils import imwrite_utf8, save_image_unicode
@@ -75,6 +76,8 @@ def prepare_monument(tasker, ctrl, hub, info):
         if result == "in_level":
             return inspect_live_screen(tasker, ctrl, hub)[1]
         if result != "overworld":
+            if hub.session.fatal_reason:
+                raise GracefulStopRequested(hub.session.fatal_reason)
             raise GuardError("检查召唤师前未回到大地图")
     MonumentGuard(ctrl, hub, lambda im: ocr_screen_items(tasker, hub, im)).ensure_summoner()
     # 从日常弹窗启动的会话仍优先续打，由日常节点重新打开槽位。
@@ -324,15 +327,25 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
     boot_scr = boot_info["screen"]
     boot_floor = boot_info.get("floor") or (0, 0)
     wrong_mode = is_wrong_monument_mode(boot_floor[1], hub.expected_floors)
-    restricted = bool(hub.state.entry_limit or hub.state.preferred_paths or
+    restricted = bool(hub.state.entry_limit or hub.state.round_limit or hub.state.preferred_paths or
                       hub.monument_order != config["mode"]["monument_order"])
     if restricted and boot_scr in ("combat", "monument_room") and (
             wrong_mode or hub.state.round_state.get("current_monument") not in hub.monument_order):
         return "当前关卡未确认属于已选纪念碑，请回地图再启动"
-    hub.state.begin_session(
-        resume_active=boot_scr in ("combat", "monument_room") and not wrong_mode,
-        lifetime_s=hub.monument_lifetime_s,
-    )
+    resumed = recovering() and hub.state.round_state.get("run_id") == run_id()
+    if resumed:
+        print("[托管] 恢复同一任务，沿用已进场次数、路线、战败与通关记录")
+        if hub.state.round_state.get("current_monument") and boot_scr == "overworld":
+            hub.state.set_phase("clearing")
+    else:
+        hub.state.begin_session(
+            resume_active=boot_scr in ("combat", "monument_room") and not wrong_mode,
+            lifetime_s=hub.monument_lifetime_s,
+        )
+        if run_id():
+            hub.state.round_state["run_id"] = run_id()
+            hub.state.save_round_state()
+    pulse("已确认起始画面")
 
     print("==============================================================")
     print(" 《Hero of Aethric》活动纪念碑全自动脚本已启动 (MaaFramework)")
@@ -385,9 +398,11 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
             if guard_state == "in_level":
                 print("[Startup Detector] 遮挡页关闭过程中角色已进入关卡内部，转入断点续打。")
                 hub.state.set_phase("clearing")
-        sanitize_stale_round_state_on_overworld(hub)
+        if not resumed:
+            sanitize_stale_round_state_on_overworld(hub)
 
     empty_round_streak = 0
+    missing_checks = 0
     # ITEM-007：13 层纪念碑变体下楼层号 OCR 不稳时，ClearActiveMonument 会在「已在内部」
     # 分支里快速返回而不推进（实测空转 2 小时），用连续快速返回次数做卡死熔断
     fast_return_streak = 0
@@ -417,7 +432,7 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                 check_stop_signal(hub, tasker)
                 if hub.state.at_limit():
                     break
-                if m_name in opened_set:
+                if m_name in opened_set or hub.state.is_monument_done_or_skipped(m_name):
                     continue
 
                 # 每次跑图前执行防乱点界面确认
@@ -457,6 +472,7 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                         return hub.session.fatal_reason
                     if ok:
                         opened_this_round += 1
+                        pulse(f"已开启{m_name}")
                         break
                     if hub.session.drawer_cooldown_hit:
                         print(f"[Phase 1] {m_name} 抽屉显示仍在冷却，本次不再重试。")
@@ -485,6 +501,7 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
         # ---------- 阶段 2 ~ 6：日常活动槽位逐个进入 + 4路不重复 + 全清 + 选箱 + Boss ----------
         if hub.state.round_state.get("phase") == "clearing":
             max_slot_attempts = len(hub.monument_order) + 2
+            no_slot_on_map = False
             for slot_try in range(max_slot_attempts):
                 check_stop_signal(hub, tasker)
                 if hub.state.all_monuments_finished_this_round():
@@ -564,9 +581,10 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                 ok_enter, _ = run_task_interruptible(tasker, hub, "EnterDailyActivitySlot")
                 if not ok_enter:
                     print("[Phase 2] 当前无可用的「日常活动」纪念碑槽位（右侧无圆标或槽位已清空），本轮清理阶段结束。")
-                    recover_to_clean_overworld(tasker, ctrl, hub)
+                    no_slot_on_map = recover_to_clean_overworld(tasker, ctrl, hub) == "overworld"
                     break
 
+                missing_checks = 0
                 entered_slots_this_round += 1
                 _, slot_info = inspect_live_screen(tasker, ctrl, hub)
                 slot_floor = slot_info.get("floor") or (0, 0)
@@ -588,8 +606,43 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                 hub.state.count_entry(hub.state.round_state.get("current_monument"))
                 run_task_interruptible(tasker, hub, "ClearActiveMonument")
 
-            if hub.state.at_limit():
-                return f"已达到本次纪念碑进场上限 {hub.state.entry_limit} 座，不再开新碑"
+            if hub.session.fatal_reason:
+                return hub.session.fatal_reason
+            unfinished = [n for n in hub.state.round_state["counted_monuments"]
+                          if not hub.state.is_monument_done_or_skipped(n)]
+            if unfinished and no_slot_on_map and (resumed or hub.state.entry_limit or hub.state.round_limit):
+                missing_checks += 1
+                pause = 5 if missing_checks < 3 else hub.state.reconcile_missing_slots(
+                    hub.monument_lifetime_s, time.time())
+                if pause:
+                    pause = min(pause, 60)
+                    print(f"[托管] 日常暂无可续打槽位，{pause:.0f} 秒后复查，保留已进场次数")
+                    pulse("等待日常槽位", pause)
+                    interruptible_sleep(pause, hub, tasker)
+                    continue
+            if hub.state.plan_complete():
+                if hub.state.round_limit:
+                    return finish(f"已完成指定的 {hub.state.round_limit} 轮纪念碑")
+                return finish(f"本次已处理 {hub.state.entry_limit} 座纪念碑")
+            unfinished = [n for n in hub.state.round_state["counted_monuments"]
+                          if not hub.state.is_monument_done_or_skipped(n)]
+            if unfinished and (resumed or hub.state.entry_limit or hub.state.round_limit):
+                raise GuardError("没有确认续打槽位，保留进度，未重复开碑：" + "、".join(unfinished))
+            if hub.state.round_limit and not hub.state.all_monuments_finished_this_round():
+                missing = [n for n in hub.monument_order if not hub.state.is_monument_done_or_skipped(n)]
+                pause = min(hub.state.get_remaining_cooldown(n) for n in missing)
+                if pause <= 0:
+                    empty_round_streak += 1
+                    if empty_round_streak >= 3:
+                        return "连续 3 轮全败无任何可刷纪念碑，保留本轮记录"
+                    pause = 30
+                else:
+                    empty_round_streak = 0
+                hub.state.set_phase("opening")
+                print(f"[托管] 本轮仍有 {'、'.join(missing)} 待处理，等待 {int(pause)} 秒")
+                pulse("等待本轮剩余纪念碑", pause)
+                interruptible_sleep(pause, hub, tasker)
+                continue
             hub.state.set_phase("cooldown")
 
         # ---------- Phase 7 防空转死循环护栏 ----------
@@ -629,6 +682,7 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
 
         # ---------- 阶段 7：独立冷却计时器与无人值守循环 ----------
         print("\n[Phase 7] 本轮纪念碑已处理完毕，进入独立冷却监控...")
+        pulse("等待纪念碑冷却", min(hub.state.get_all_cooldowns().values()))
         while True:
             cds = hub.state.get_all_cooldowns()
             # 只要有任何一座到期就开新一轮：原来只盯 monument_order[0]，
@@ -642,6 +696,7 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
             interruptible_sleep(3.0, hub, tasker)
 
         hub.state.start_new_round()
+        pulse("冷却结束")
 
     return "主循环已退出"
 
@@ -786,6 +841,13 @@ def main() -> int:
 
     if ran_any_test:
         return 0
+    plan = config.get("run_plan", {})
+    if (not run_id() and not (args.open_once or args.clear_once or args.reset_state or args.one_round)
+            and (plan.get("watch_minutes") or plan.get("shutdown"))):
+        return run_supervised(plan, config)
+    if run_id():
+        # 自动重启时只允许回到指定实例，绝不切到另一台在线设备。
+        config["adb"]["auto_detect"] = False
     if raid:
         from custom.local_raid import run_raid
         return run_raid(config)
@@ -797,11 +859,15 @@ def main() -> int:
             return run_open_once_controlled(config, args.open_once.strip())
         exit_reason = run_unattended_loop(config, reset_state=args.reset_state, one_round=args.one_round)
         print(f"\n[Exit] 无人值守主循环结束：{exit_reason}。状态已安全保存至 state/ 目录。")
+        if "现场=" in exit_reason or "连续 3 轮" in exit_reason:
+            return STALLED
     except GuardError as exc:
         print(f"[Guard] 检查未通过，已停机。{exc}")
         return 1
     except (KeyboardInterrupt, GracefulStopRequested) as exc:
         print(f"\n[Exit] 脚本已优雅停机 ({exc})，状态已安全保存至 state/ 目录。")
+        if "现场=" in str(exc) and not (PROJECT_ROOT / "STOP.txt").exists():
+            return STALLED
         if args.clear_once:
             return 1
     return 0

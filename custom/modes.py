@@ -74,7 +74,7 @@ def load_mode(base_dir: Path | str, mode_id: Optional[str] = None) -> dict[str, 
             raise ValueError("本地副本模式标识不匹配")
         for key, limit in (("max_fights", 60), ("max_minutes", 180), ("max_turns", 500),
                            ("max_defeats", 5), ("max_potions", 500)):
-            if type(data.get(key)) is not int or not 1 <= data[key] <= limit:
+            if type(data.get(key)) is not int or not (0 if key=="max_fights" else 1) <= data[key] <= limit:
                 raise ValueError(f"本地副本 {key} 超出范围")
         if type(data.get("allow_redline_defeat")) is not bool:
             raise ValueError("本地副本压血开关配置有误")
@@ -176,10 +176,24 @@ def validate_plan(mode, plan):
     if not isinstance(plan, dict) or type(plan.get("limit")) is not int:
         raise ValueError("请填写整数次数")
     limit = plan["limit"]
+    options = {}
+    if "watch_minutes" in plan:
+        minutes = plan["watch_minutes"]
+        if type(minutes) is not int or not 0 <= minutes <= 120:
+            raise ValueError("无进展时限请填写 0 到 120 分钟")
+        options["watch_minutes"] = minutes
+    if "shutdown" in plan:
+        if type(plan["shutdown"]) is not bool:
+            raise ValueError("自动关闭设置无效")
+        options["shutdown"] = bool(plan["shutdown"] and limit)
     if mode["mode_id"] == LOCAL_RAID:
-        if not 1 <= limit <= 60 or set(plan) != {"limit"}:
-            raise ValueError("本地副本请填写 1 至 60 场")
-        return {"limit":limit}
+        if not 0 <= limit <= 60 or set(plan) != {"limit", *options}:
+            raise ValueError("本地副本请填写 0 至 60 场，0 表示持续巡查")
+        return {"limit":limit, **options}
+    if "unit" in plan:
+        if plan["unit"] not in ("entries", "rounds"):
+            raise ValueError("纪念碑单位无效")
+        options["unit"] = plan["unit"]
     if not 0 <= limit <= 999:
         raise ValueError("纪念碑请填写 0 至 999 座，0 表示不限")
     routes = plan.get("routes")
@@ -187,16 +201,19 @@ def validate_plan(mode, plan):
         raise ValueError("请至少选择一座有效纪念碑")
     if any(p not in ["", *mode["four_paths"]] for p in routes.values()):
         raise ValueError("请选择有效路线")
-    return {"limit":limit, "routes":{n:routes[n] for n in mode["monument_order"] if n in routes}}
+    return {"limit":limit, **options, "routes":{n:routes[n] for n in mode["monument_order"] if n in routes}}
 
 
 def apply_plan(config, plan):
     plan = validate_plan(config["mode"], plan)
+    config["run_plan"] = plan
     if config["mode_id"] == LOCAL_RAID:
         config["mode"]["max_fights"] = plan["limit"]
     else:
         routes = plan["routes"]
-        config["monument"].update(monument_order=list(routes), entry_limit=plan["limit"],
+        rounds = plan.get("unit") == "rounds"
+        config["monument"].update(monument_order=list(routes), entry_limit=0 if rounds else plan["limit"],
+                                  round_limit=plan["limit"] if rounds else 0,
                                   preferred_paths={n:p for n,p in routes.items() if p})
 
 

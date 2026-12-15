@@ -10,6 +10,7 @@ from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 from typing import Optional
 from custom.modals import button_point, compact, defeat_text, unknown_modal
+from custom.supervisor import pulse
 from custom.rules import (BUTTONS, RESULT_ROI, DEFEAT_WORDS, VICTORY_WORDS,
                           DAILY_REWARD_TITLE, ROOM_WORD, COMPLETE_WORD, PRESS_TO_FIGHT_MAX_NOT_READY)
 from custom.runtime import RuntimeHub, ctrl_long_press, parse_json_param, run_ocr_items, wait_until
@@ -615,13 +616,15 @@ class CombatVictoryContinueAct(CustomAction):
             text = " ".join(t for t, _, _ in self.hub.result_text(context, frame))
             return not any(k in text for k in VictoryScreenReco.VICTORY_KEYWORDS)
 
-        wait_until(
+        gone, _ = wait_until(
             ctrl,
             self.hub,
             dismissed,
             max_wait=6,
             interval=0.15,
         )
+        if gone and self.hub.session.is_live:
+            pulse("战斗胜利结算已关闭")
         return True
 
 
@@ -687,6 +690,8 @@ class CombatDefeatSkipAct(CustomAction):
         if name:
             hub.state.mark_monument_failed(name)
         hub.session.defeated = name or "未知纪念碑"
+        if hub.session.is_live:
+            pulse("战败已回图")
         hub.forget_floor_context()
         print(f"[Defeat] 已确认大地图，{name or '未记录碑名，不猜测'}，继续检查剩余槽位。")
         return True

@@ -162,6 +162,8 @@ def run_task_interruptible(
     if not ok:
         diag = diagnose_task_failure(tasker, job, entry)
         print(f"[MaaFramework 任务失败诊断] {diag}")
+        if hub.session.is_live and hub.session.fatal_reason and "现场=" in hub.session.fatal_reason:
+            raise GracefulStopRequested(hub.session.fatal_reason)
         # 无节点命中时框架本身已有超时。不要再用“小于 60 秒”过滤超时结果。
         if entry == "ClearActiveMonument" and hub.session.is_live and not hub.should_stop() and not hub.session.fatal_reason:
             img = ensure_720p(tasker.controller.post_screencap().wait().get())
@@ -287,10 +289,6 @@ def resolve_adb_tools(adb_cfg: dict[str, Any]) -> tuple[str, str]:
 
     if mumu_mgr and not Path(mumu_mgr).exists():
         mumu_mgr = ""
-    if not mumu_mgr and adb_path:
-        sibling = Path(adb_path).resolve().parent / "MuMuManager.exe"
-        if sibling.is_file():
-            mumu_mgr = str(sibling)
 
     if not adb_path or not Path(adb_path).exists():
         try:
@@ -309,6 +307,10 @@ def resolve_adb_tools(adb_cfg: dict[str, Any]) -> tuple[str, str]:
     if not adb_path or not Path(adb_path).exists():
         found = shutil.which("adb")
         adb_path = found or "adb"
+    if not mumu_mgr and Path(adb_path).is_file():
+        sibling = Path(adb_path).resolve().parent / "MuMuManager.exe"
+        if sibling.is_file():
+            mumu_mgr = str(sibling)
     return adb_path, mumu_mgr
 
 

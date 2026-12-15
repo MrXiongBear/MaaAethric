@@ -8,8 +8,9 @@ from maa.tasker import Tasker
 from custom.engine import (PROJECT_ROOT, build_adb_controller, detect_adb_endpoint,
                            GracefulStopRequested, ocr_screen_items)
 from custom.raid_vision import Frame, match, raid_targets
-from custom.raid_map import RaidMap, retry_delay, map_edges
-from custom.state_manager import save_json_utf8_nobom
+from custom.raid_map import RaidMap, Spot, retry_delay, map_edges
+from custom.state_manager import save_json_utf8_nobom, load_json_utf8
+from custom.supervisor import STALLED, pulse, finish, run_id, recovering
 from custom.vision_utils import imwrite_utf8
 
 
@@ -47,7 +48,8 @@ class Raid:
         self.mode = config["mode"]
         self.stop_file = PROJECT_ROOT / "STOP.txt"
         self.session = SimpleNamespace(fatal_reason="")
-        self.deadline = time.monotonic() + self.mode["max_minutes"] * 60
+        self.unlimited = self.mode["max_fights"] == 0
+        self.deadline = float("inf") if self.unlimited else time.monotonic() + self.mode["max_minutes"] * 60
         self.path = PROJECT_ROOT / "logs/smoke/raid"
         self.path.mkdir(parents=True, exist_ok=True)
         self.last = None
@@ -55,7 +57,14 @@ class Raid:
         self.map = RaidMap()
         self.selected = None
         self.data = dict(fights=0, wins=0, losses=0, potions=0, turn=0, hp=None, target="",
-                         phase="准备", message="", started=time.time())
+                         phase="准备", message="", started=time.time(), run_id=run_id())
+        if recovering():
+            prev = load_json_utf8(PROJECT_ROOT / "state/local_raid.json", {})
+            if prev.get("run_id") == run_id():
+                self.data.update(prev)
+                self.redline_used = bool(prev["losses"] or prev.get("redline_used"))
+                if not self.unlimited:
+                    self.deadline -= max(0, time.time()-prev["started"])
 
     def connect(self):
         self.check()
@@ -73,8 +82,10 @@ class Raid:
             raise Uncertain("无法绑定模拟器")
 
     def report(self, phase, message):
-        self.data.update(phase=phase, message=message, updated=time.time())
+        self.data.update(phase=phase, message=message, updated=time.time(), redline_used=self.redline_used)
         save_json_utf8_nobom(PROJECT_ROOT / "state/local_raid.json", self.data)
+        if phase in ("胜利", "战败", "公会", "进场", "战斗"):
+            pulse("本地副本"+phase)
         print(f"[本地副本] {phase} · {message}", flush=True)
 
     def should_stop(self):
@@ -186,11 +197,13 @@ class Raid:
         self.report(result, "已确认回到麦若普斯")
         return result
 
-    def fight(self):
-        used = set()
-        self.data.update(fights=self.data["fights"]+1,turn=0,hp=None)
+    def fight(self, resume=False):
+        used = set(self.data.get("skills", ())) if resume else set()
+        if not resume:
+            self.data.update(fights=self.data["fights"]+1,turn=0,hp=None,skills=[])
+            self.report("进场", self.data["target"])
         # 最后一次出招后仍须接收结算，不能额外出招。
-        for turn in range(1,self.mode["max_turns"]+2):
+        for turn in range(self.data["turn"]+1,self.mode["max_turns"]+2):
             f = self.wait(lambda s: s.outcome() or s.ready(), "未确认玩家回合或副本结算",16)
             if f.outcome():
                 return self.settle(f)
@@ -218,6 +231,11 @@ class Raid:
             else:
                 self.cast(f,action)
                 used.add(action)
+                self.data["skills"] = sorted(used)
+            # 保留已消耗药水、已施放技能和本次压血保护，避免重启后重放。
+            if run_id():
+                self.data["redline_used"] = self.redline_used
+                save_json_utf8_nobom(PROJECT_ROOT / "state/local_raid.json", self.data)
             # 动画完成前不可重复点击。回合必须从亮到暗或出现结算。
             end = time.monotonic()+3
             while time.monotonic()<end:
@@ -365,12 +383,20 @@ class Raid:
 
     def wait_for_retry(self):
         if not self.map.spots:
-            return False
+            if not self.unlimited:
+                return False
+            self.report("等待新怪", "公会周边暂无目标，60 秒后再巡查")
+            pulse("等待新怪", 60)
+            self.sleep(60)
+            self.wait(Frame.world,"等待结束后未确认麦若普斯地图")
+            self.map.focus = Spot((390,670),"公会",0)
+            return True
         spot = min(self.map.spots,key=lambda s:s.until)
         self.map.focus = spot
         self.data["retry_at"] = time.time()+max(0,spot.until-time.monotonic())
         when = time.strftime("%H:%M:%S",time.localtime(self.data["retry_at"]))
         self.report("等待冷却",f"已巡查周边 · {spot.name} 预计 {when} 再查")
+        pulse("等待副本冷却", max(0,spot.until-time.monotonic()))
         self.sleep(max(0,spot.until-time.monotonic()))
         self.check()
         self.data.pop("retry_at",None)
@@ -402,7 +428,7 @@ class Raid:
                 self.tap(move,1.9)
                 if self.see().world():
                     self.map.advance(prev,self.last.im,move)
-            self.report("巡查",f"公会周边 · 第 {step+1} 处 · 已进场 {self.data['fights']}/{self.mode['max_fights']}")
+            self.report("巡查",f"公会周边 · 第 {step+1} 处 · 已进场 {self.data['fights']}/{self.mode['max_fights'] or '不限'}")
             pt = move
             tried = []
             for _ in range(7):
@@ -442,15 +468,20 @@ class Raid:
                 self.selected = pt
                 self.map.forget(pt)
                 self.data.update(target=name,turn=0,hp=None)
-                self.report("进场", name)
+                self.report("准备进场", name)
                 self.save("entry")
                 self.tap(f.enter(),1.25,1650)
                 result = self.fight()
-                if self.data["losses"] >= self.mode["max_defeats"]:
-                    return "达到战败保护上限"
-                if self.data["fights"] >= self.mode["max_fights"]:
+                if not self.unlimited and self.data["fights"] >= self.mode["max_fights"]:
                     return "达到本次场数上限"
+                if not self.unlimited and self.data["losses"] >= self.mode["max_defeats"]:
+                    return "达到战败保护上限"
                 if result == "战败":
+                    if self.unlimited and self.data["losses"] % self.mode["max_defeats"] == 0:
+                        self.report("战败保护", "累计两次落败，休整 15 分钟后继续")
+                        pulse("战败休整", 900)
+                        self.sleep(900)
+                        self.wait(Frame.world, "休整后地图未就绪")
                     return "复活"
                 self.sleep(.8)
                 self.wait(Frame.world,"结算后地图未就绪")
@@ -468,6 +499,21 @@ def run_raid(config, probe=False):
             bot.save("probe")
             print(f"[本地副本] 地图={f.world()} 战斗={f.ready()} 本地副本={bool(f.enter())}")
             return 0
+        if recovering() and bot.data["fights"]:
+            f = bot.wait(lambda s: s.ready() or s.outcome() or s.world() or s.hall_exit(True),
+                         "重启后未确认游戏画面", 35)
+            if f.ready() or f.outcome():
+                if bot.data["wins"]+bot.data["losses"] >= bot.data["fights"]:
+                    raise Uncertain("重启后无法核对正在进行的副本")
+                bot.fight(resume=True)
+            if not bot.unlimited and bot.data["fights"] >= bot.mode["max_fights"]:
+                if bot.data["wins"]+bot.data["losses"] >= bot.data["fights"]:
+                    finish("本地副本场数已完成")
+                    return 0
+                raise Uncertain("末场结算未确认，已到进场上限，未追加进场")
+            if not bot.unlimited and bot.data["losses"] >= bot.mode["max_defeats"]:
+                bot.report("结束", "达到战败保护上限")
+                return 0
         bot.report("准备","检查麦若普斯地图")
         bot.prepare()
         while True:
@@ -479,6 +525,11 @@ def run_raid(config, probe=False):
                 continue
             break
         bot.report("结束",end)
+        if end == "达到本次场数上限":
+            if bot.data["wins"] + bot.data["losses"] == bot.data["fights"]:
+                finish(end)
+        elif bot.unlimited:
+            return STALLED
         return 0
     except (KeyboardInterrupt, GracefulStopRequested) as exc:
         bot.report("停止",str(exc) or "用户停止")
@@ -488,4 +539,6 @@ def run_raid(config, probe=False):
         bot.report("暂停",str(exc))
         if bot.last is not None:
             print("[本地副本] 现场 logs/smoke/raid/unknown.png · "+bot.last.text[:220])
-        return 1
+        if any(s in str(exc) for s in ("上限","未修改配装","复活","药水","状态文字","职业","免费","请从麦若普斯")):
+            return 1
+        return STALLED

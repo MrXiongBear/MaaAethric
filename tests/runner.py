@@ -81,6 +81,8 @@ def run_selected(args, config):
         run_local_raid()
         from tests.run_plan import run_plans
         run_plans()
+        from tests.supervision import run_supervision_tests
+        run_supervision_tests()
         ran_any_test = True
     if args.test_gui or args.test_all:
         run_test_gui()

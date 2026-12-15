@@ -43,7 +43,9 @@ def run_plans():
     raid = load_config("local_raid")
     apply_plan(raid,{"limit":5})
     assert raid["mode"]["max_fights"]==5 and raid["mode"]["max_defeats"]==2
-    for n in (-1,0,True,1.5,61):
+    apply_plan(raid,{"limit":0})
+    assert raid["mode"]["max_fights"] == 0
+    for n in (-1,True,1.5,61):
         try:
             apply_plan(raid,{"limit":n})
             raise AssertionError("副本次数越界")

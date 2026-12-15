@@ -206,10 +206,12 @@ function syncPlan() {
   const all = $('#pick-all');
   all.checked = selected === rows.length;
   all.indeterminate = selected > 0 && selected < rows.length;
-  all.disabled = $('#mon-limit').disabled = $('#raid-limit').disabled = state.running;
+  all.disabled = $('#mon-limit').disabled = $('#raid-limit').disabled = $('#mon-unit').disabled = state.running;
   const live = state.running && state.status.runner.kind === 'bot';
   $('#mon-hint').textContent = live ? '已进场 ' + state.status.monument.round.entries :
-    ($('#mon-limit').valueAsNumber ? '合计 · 已选 ' + selected + ' 座' : '0 不限');
+    ($('#mon-unit').value === 'rounds' ? '每轮 ' + selected + ' 座' :
+      ($('#mon-limit').valueAsNumber ? '合计 · 已选 ' + selected + ' 座' : '0 不限'));
+  syncAutomation();
   if (state.status) {
     const {items, round} = state.status.monument;
     const picked = items.filter((it, i) => rows[i].querySelector('input').checked);
@@ -223,11 +225,32 @@ function syncPlan() {
   }
 }
 
+function syncAutomation() {
+  const mode = $('#mode-select').value;
+  if (!mode || !state.plans) return;
+  const local = mode === 'local_raid';
+  const finite = $(local ? '#raid-limit' : '#mon-limit').valueAsNumber > 0;
+  const watch = $('#watch-minutes');
+  const shutdown = $('#shutdown');
+  if (state.powerMode !== mode) {
+    state.powerMode = mode;
+    watch.value = state.plans[mode]?.watch_minutes ?? 5;
+    shutdown.dataset.wanted = String(!state.plans[mode]?.limit || (state.plans[mode]?.shutdown ?? true));
+  }
+  watch.disabled = state.running;
+  shutdown.disabled = state.running || !finite;
+  shutdown.checked = finite && shutdown.dataset.wanted === 'true';
+  shutdown.parentElement.title = finite ? '手动停止不关闭模拟器' : '填写大于 0 的次数后启用';
+  $('#watch-hint').textContent = !watch.valueAsNumber ? '自动重启已关闭' : '最多两次 · 0 关闭';
+}
+
 function readPlan(local) {
   const input = $(local ? '#raid-limit' : '#mon-limit');
   if (!input.reportValidity()) return null;
   const limit = input.valueAsNumber;
-  if (local) return {limit};
+  if (!$('#watch-minutes').reportValidity()) return null;
+  const options = {watch_minutes:$('#watch-minutes').valueAsNumber, shutdown:$('#shutdown').checked};
+  if (local) return {limit, ...options};
   const routes = {};
   for (const row of $('#monument-grid').rows) {
     if (row.querySelector('input').checked) routes[row.dataset.name] = row.querySelector('select').value;
@@ -236,7 +259,7 @@ function readPlan(local) {
     toast('请至少勾选一座纪念碑', 'err');
     return null;
   }
-  return {limit, routes};
+  return {limit, routes, unit:$('#mon-unit').value, ...options};
 }
 
 function displayStatus(it, remaining, round, active) {
@@ -304,10 +327,12 @@ function showMode() {
       $('#raid-' + key).textContent = data[key] || 0;
     }
     $('#raid-target').textContent = data.target || '纪念碑公会周边';
-    $('#raid-count').textContent = live ? '已进场 ' + (data.fights || 0) : '按进场计数';
+    $('#raid-count').textContent = (live ? '已进场 ' + (data.fights || 0) + ' · ' : '') +
+      ($('#raid-limit').valueAsNumber === 0 ? '持续巡查' : '0 不限');
     $('#raid-hero').textContent = data.turn ? '第 ' + data.turn + ' 回合 · 血量 ' + (data.hp ?? '未知') : '';
     $('#raid-note').textContent = data.message || '自动显示副本、检查职业并绑定公会复活点。';
   }
+  syncAutomation();
   renderHeading();
 }
 
@@ -412,6 +437,7 @@ async function loadCatalog() {
     state.plans = data.plans || {};
     $('#raid-limit').value = state.plans.local_raid?.limit ?? modeById('local_raid')?.max_fights ?? 8;
     $('#mon-limit').value = state.plans.event_monument_12f?.limit ?? 0;
+    $('#mon-unit').value = state.plans.event_monument_12f?.unit ?? 'entries';
   }
   fillModeSelects();
   showMode();
@@ -440,6 +466,7 @@ function briefEvent(line) {
   if (line.kind === 'test_all') return ['自检', text, kind];
   if (text.startsWith('[本地副本] ')) return ['副本', text.slice(7), kind];
   if (text.startsWith('[Guard] ')) return ['检查', text.slice(8), kind];
+  if (text.startsWith('[托管] ')) return ['托管', text.slice(5), kind];
   if (text.startsWith('[Timer] ')) return ['冷却', text.slice(8), kind];
   if (text.startsWith('[Defeat] ')) return ['战败', text.slice(9), 'is-warn'];
   let m;
@@ -551,6 +578,7 @@ async function startBot() {
     const plan = readPlan(mode === 'local_raid');
     if (!plan) return;
     await api('/api/start', { method: 'POST', body: { mode, redline, plan } });
+    state.plans[mode] = plan;
     $('#raid-redline').checked = false;
     toast('挂机已启动', 'ok');
     pollStatus();
@@ -700,6 +728,17 @@ async function boot() {
   $('#btn-open-once').addEventListener('click', openMonumentDialog);
   $('#mode-select').addEventListener('change', showMode);
   $('#mon-limit').addEventListener('input', syncPlan);
+  $('#mon-unit').addEventListener('change', syncPlan);
+  $('#raid-limit').addEventListener('input', showMode);
+  $('#watch-minutes').addEventListener('input', () => {
+    syncAutomation();
+    if (state.plans && $('#watch-minutes').checkValidity())
+      (state.plans[state.powerMode] ??= {}).watch_minutes = $('#watch-minutes').valueAsNumber;
+  });
+  $('#shutdown').addEventListener('change', e => {
+    e.target.dataset.wanted = String(e.target.checked);
+    (state.plans[state.powerMode] ??= {}).shutdown = e.target.checked;
+  });
   $('#pick-all').addEventListener('change', e => {
     $('#monument-grid').querySelectorAll('input').forEach(el => { el.checked = e.target.checked; });
     syncPlan();

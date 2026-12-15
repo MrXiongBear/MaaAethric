@@ -283,7 +283,18 @@ def daily_slot_remaining(
     if opened_at <= 0.0:
         return float("inf")
     now = float(now_ts if now_ts is not None else time.time())
-    return max(0.0, opened_at + float(lifetime_s) - now)
+    return max(0.0, (info.get("slot_until") or opened_at + float(lifetime_s)) - now)
+
+
+def slot_deadline(items, name_y, button_y, now):
+    """只读取本行碑名到继续按钮之间的「结束于」，为分钟取整额外留一分钟。"""
+    for text, box, _ in items:
+        if not name_y < box[1] < button_y or "结束于" not in text.replace(" ", ""):
+            continue
+        minutes = parse_drawer_cd_minutes(text)
+        if minutes is not None and 0 <= minutes <= 120:
+            return now + (minutes + 1) * 60
+    return None
 
 
 def pick_floating_tag_center(
@@ -1291,7 +1302,6 @@ class EnterDailySlotAct(CustomAction):
             return False
 
         continue_boxes.sort(key=lambda b: b[1])
-        failed_set = set(self.hub.state.round_state.get("failed_monuments", []))
 
         # 将每个「继续」按钮与同槽位（上方 220px 内最近）的纪念碑名称配对，跳过本轮翻车纪念碑，
         # 再按「开启时间最早 = 剩余窗口最少」排序，优先清剩余时间最短的那一座。
@@ -1312,13 +1322,20 @@ class EnterDailySlotAct(CustomAction):
                             matched_name = m
             if matched_name and matched_name not in self.hub.monument_order:
                 continue
-            if matched_name and matched_name in failed_set:
+            if matched_name and self.hub.state.is_monument_done_or_skipped(matched_name):
                 print(f"[DailySlot] 跳过本轮已标记翻车的槽位: {matched_name}")
                 continue
-            if (self.hub.state.entry_limit or self.hub.state.preferred_paths or
+            if (self.hub.state.entry_limit or self.hub.state.round_limit or self.hub.state.preferred_paths or
                     set(self.hub.monument_order) != set(MONUMENT_MAP_META)):
                 if not self.hub.state.slot_allowed(matched_name):
                     continue
+            if matched_name:
+                deadline = slot_deadline(left_items, cy-best_dy, cy, now_ts)
+                info = self.hub.state.timers["monuments"][matched_name]
+                if deadline and info.get("opened_at"):
+                    info["slot_until"] = deadline
+                    self.hub.state.save_timers()
+                    print(f"[DailySlot] {matched_name} 日常续打窗口最晚约 {time.strftime('%H:%M:%S', time.localtime(deadline))}")
             remaining = daily_slot_remaining(
                 matched_name, self.hub.state.timers, self.hub.monument_lifetime_s, now_ts
             )

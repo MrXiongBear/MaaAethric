@@ -155,6 +155,7 @@ class RuntimeHub:
             expected_floors=self.expected_floors,
         )
         self.state.entry_limit = mon_cfg.get("entry_limit", 0)
+        self.state.round_limit = mon_cfg.get("round_limit", 0)
         self.state.preferred_paths = dict(mon_cfg.get("preferred_paths", {}))
         self.session = SessionContext()
         self.battle = BattleContext()
@@ -242,6 +243,9 @@ class RuntimeHub:
     def sync_floor(self, cur_floor: int, total_floors: int = 12) -> None:
         self.floor.total_floors = total_floors
         if cur_floor != self.floor.last_floor_num:
+            if self.session.is_live:
+                from custom.supervisor import pulse
+                pulse(f"第 {cur_floor} 层")
             now_ts = time.time()
             if self.floor.last_floor_num > 0:
                 elapsed = max(0.0, now_ts - self.floor.floor_enter_ts)

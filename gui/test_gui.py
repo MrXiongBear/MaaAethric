@@ -343,7 +343,7 @@ def _run_isolated_gui_selftest() -> int:
 
         # 3) 子进程启停
         for mode_id, plan in (("event_monument_12f",{"routes":{}, "limit":1}),
-                              ("local_raid",{"limit":0})):
+                              ("local_raid",{"limit":-1})):
             code, _ = request(base, "/api/start", "POST", {"mode":mode_id, "plan":plan})
             check(code == 400 and not request(base,"/api/status")[1]["runner"]["running"],
                   f"{mode_id} 无效选项不启动")

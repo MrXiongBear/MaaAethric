@@ -86,6 +86,7 @@ class StateManager:
         self.monument_order = list(monument_order or DEFAULT_MONUMENTS)
         self.four_paths = list(four_paths or DEFAULT_PATHS)
         self.entry_limit = 0
+        self.round_limit = 0
         self.preferred_paths = {}
 
         self.timers: dict[str, Any] = self._load_timers()
@@ -187,6 +188,31 @@ class StateManager:
     def at_limit(self):
         return bool(self.entry_limit and self.round_state["session_entries"] >= self.entry_limit)
 
+    def plan_complete(self):
+        if self.round_limit:
+            return (self.round_state["session_round"] >= self.round_limit
+                    and self.all_monuments_finished_this_round())
+        return self.at_limit() and all(self.is_monument_done_or_skipped(n)
+                                       for n in self.round_state["counted_monuments"])
+
+    def reconcile_missing_slots(self, lifetime_s, now):
+        """仅在多次回到干净地图且日常无可续打项后调用。刷新冷却与续打时间无关。"""
+        waits = []
+        for name in self.round_state["counted_monuments"]:
+            if self.is_monument_done_or_skipped(name):
+                continue
+            timer = self.timers["monuments"][name]
+            opened = timer.get("opened_at", 0)
+            if not 0 < opened <= now:
+                return None
+            remaining = (timer.get("slot_until") or opened + lifetime_s) - now
+            if remaining > 0:
+                waits.append(remaining)
+            else:
+                print(f"[托管] {name} 日常入口已消失且续打时间已过，本轮跳过，不记通关")
+                self.mark_monument_failed(name)
+        return min(waits, default=0)
+
     def slot_allowed(self, name):
         if name not in self.monument_order or self.is_monument_done_or_skipped(name):
             return False
@@ -269,6 +295,8 @@ class StateManager:
         new_state["session_round"] = int(prev.get("session_round", 1) or 1) + 1
         new_state["session_clear_counts"] = dict(prev.get("session_clear_counts") or {})
         new_state["session_entries"] = int(prev.get("session_entries", 0))
+        if prev.get("run_id"):
+            new_state["run_id"] = prev["run_id"]
         new_state["total_clear_counts"] = dict(prev.get("total_clear_counts") or {})
         self.round_state = new_state
         self.save_round_state()

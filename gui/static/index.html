@@ -45,7 +45,7 @@
     <section class="panel progress" aria-label="纪念碑进度">
       <div class="bar">
         <h2 id="round-id">本轮进度</h2><span id="round-phase"></span>
-        <label class="quota">本次打<input id="mon-limit" type="number" min="0" max="999" required value="0" aria-label="纪念碑总次数">座 <span id="mon-hint">0 不限</span></label>
+        <div class="quota">本次打<input id="mon-limit" type="number" min="0" max="999" required value="0" aria-label="纪念碑总次数"><select id="mon-unit" aria-label="纪念碑计数单位"><option value="entries">座</option><option value="rounds">轮</option></select><span id="mon-hint">0 不限</span></div>
         <div class="stats">已开启 <b id="opened">—</b><span>跳过 <b id="skipped">—</b></span>
           <span>已通关 <b id="cleared">—</b></span><div id="segments" aria-hidden="true"></div>
         </div>
@@ -60,7 +60,7 @@
     <section class="panel" id="raid-panel" aria-label="本地副本进度" hidden>
       <div class="bar">
         <h2>本地副本</h2><span id="raid-phase"></span>
-        <label class="quota">本次打<input id="raid-limit" type="number" min="1" max="60" required value="8" aria-label="本地副本总次数">场 <span id="raid-count"></span></label>
+        <label class="quota">本次打<input id="raid-limit" type="number" min="0" max="60" required value="8" aria-label="本地副本总次数">场 <span id="raid-count"></span></label>
         <div class="stats">胜利 <b id="raid-wins">0</b><span>战败 <b id="raid-losses">0</b></span>
           <span>小蓝瓶 <b id="raid-potions">0</b></span>
         </div>
@@ -72,6 +72,11 @@
         <p>从麦若普斯的纪念碑公会附近启动，保持状态文字展开。只挑战已召唤的副本。</p>
       </div>
     </section>
+    <div class="automation">
+      <label class="quota">无进展<input id="watch-minutes" type="number" min="0" max="120" required value="5" aria-label="无进展时限">分钟后重启</label>
+      <span id="watch-hint">最多两次，0 关闭</span>
+      <label class="switch"><input id="shutdown" type="checkbox">完成后关闭游戏和模拟器</label>
+    </div>
     <section class="panel logs" aria-label="运行日志">
       <div class="bar">
         <h2>运行日志</h2>
