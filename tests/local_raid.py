@@ -64,6 +64,23 @@ def run_local_raid():
     assert frames["golementry"].enter() and not frames["golementry"].world()
     assert any(abs(x-464)<35 and abs(y-810)<45 for x,y in raid_targets(frames["south2"].im))
     assert frames["raid1"].enter() and frames["sphinx"].enter()
+    from custom.raid_map import RaidMap, retry_delay
+    assert retry_delay(frames["cdwest"]) == 780
+    assert retry_delay(frames["cdeast"]) is None
+    assert retry_delay(extra(Frame(detail.im,[]),("再次挑战：1分钟",325,550))) == 120
+    tracker = RaidMap()
+    west = raid_targets(frames["cd2"].im)[0]
+    spot = tracker.remember(west, "斯芬克斯", 780)
+    assert tracker.blocked(west)
+    assert tracker.walk_point((74,705),frames["cd2"].im) != (74,705)
+    tracker.advance(frames["cd2"].im, frames["cd3"].im, (318,977))
+    assert tracker.blocked((156,338)) and not tracker.blocked((291,913))
+    tracker.advance(frames["cd3"].im, frames["cd4"].im,(588,826))
+    assert not tracker.blocked((604,594)) and frames["cdeast"].enter()
+    tracker.advance(frames["cd4"].im, frames["cd3"].im,(198,542))
+    assert tracker.blocked((156,338))
+    spot.until = 0
+    assert not tracker.blocked((156,338))
     assert not frames["afterlose"].enter() and not extra(frames["raid1"],("再次挑战",333,455)).enter()
     assert not extra(frames["guild"], ("长按进入战斗", 320, 553)).enter()
     for initial,expected in (("options",3),("enabled",2)):
@@ -169,4 +186,21 @@ def run_local_raid():
     assert "场数上限" in bot.explore()
     assert [pt for pt,args in clicks if len(args)>1] == [frames["sphinx"].enter(),
                                                        frames["golementry"].enter()]
+    bot = Raid(dict(config,mode=dict(mode,patrol=[])))
+    clicks = []
+    bot.last = frames["cd2"]
+    queue = iter((frames["cdwest"],frames["cd2"]))
+    bot.see = see
+    bot.tap = lambda pt,*args: clicks.append(pt)
+    bot.report = bot.save = lambda *_: None
+    assert "巡查结束" in bot.explore()
+    for _ in range(6):
+        bot.explore()
+    assert len(clicks)==2 and len(bot.map.spots)==1 and not bot.data["fights"]
+    delays = []
+    bot.sleep = delays.append
+    queue = iter([frames["cd2"]])
+    assert bot.wait_for_retry() and 750 < delays[0] <= 780
+    assert bot.map.focus and not bot.map.blocked(west)
+    print("  [冷却] 七次复查仅一次开详情，移动识别、同名异怪、等待到期通过")
     print(f"  [本地副本] {len(frames)} 帧回放、胜负结算、停机与药水上限通过 [PASS]")

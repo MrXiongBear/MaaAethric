@@ -173,8 +173,70 @@ function ensureRows(items) {
     row.dataset.name = it.name;
     row.innerHTML = '<th scope="row"></th><td><span class="status"><svg class="icon" aria-hidden="true"><use/></svg><span></span></span></td>'
       + '<td></td><td></td><td></td><td></td><td></td>';
-    row.cells[0].append(stone(it.short), it.short);
+    const routes = state.plans?.event_monument_12f?.routes;
+    const label = document.createElement('label');
+    label.className = 'stone-pick';
+    const pick = document.createElement('input');
+    pick.type = 'checkbox';
+    pick.checked = !routes || Object.hasOwn(routes, it.name);
+    pick.setAttribute('aria-label', it.name);
+    label.append(pick, stone(it.short), it.short);
+    row.cells[0].append(label);
+    const route = document.createElement('select');
+    route.className = 'route-choice';
+    route.setAttribute('aria-label', it.short + '路线');
+    route.add(new Option('自动分配', ''));
+    for (const path of modeById('event_monument_12f')?.paths || []) route.add(new Option(path, path));
+    route.value = routes?.[it.name] || '';
+    row.cells[2].append(route, document.createElement('span'));
+    pick.addEventListener('change', syncPlan);
   });
+}
+
+function syncPlan() {
+  const rows = Array.from($('#monument-grid').rows);
+  let selected = 0;
+  rows.forEach(row => {
+    const pick = row.querySelector('input');
+    if (pick.checked) selected++;
+    pick.disabled = state.running;
+    row.querySelector('select').disabled = state.running || !pick.checked;
+    row.classList.toggle('excluded', !pick.checked);
+  });
+  const all = $('#pick-all');
+  all.checked = selected === rows.length;
+  all.indeterminate = selected > 0 && selected < rows.length;
+  all.disabled = $('#mon-limit').disabled = $('#raid-limit').disabled = state.running;
+  const live = state.running && state.status.runner.kind === 'bot';
+  $('#mon-hint').textContent = live ? '已进场 ' + state.status.monument.round.entries :
+    ($('#mon-limit').valueAsNumber ? '合计 · 已选 ' + selected + ' 座' : '0 不限');
+  if (state.status) {
+    const {items, round} = state.status.monument;
+    const picked = items.filter((it, i) => rows[i].querySelector('input').checked);
+    renderRound({
+      ...round,
+      total: picked.length,
+      opened: picked.filter(it => it.opened_this_round).length,
+      completed: picked.filter(it => it.status === 'completed').length,
+      failed: picked.filter(it => it.status === 'failed').length,
+    });
+  }
+}
+
+function readPlan(local) {
+  const input = $(local ? '#raid-limit' : '#mon-limit');
+  if (!input.reportValidity()) return null;
+  const limit = input.valueAsNumber;
+  if (local) return {limit};
+  const routes = {};
+  for (const row of $('#monument-grid').rows) {
+    if (row.querySelector('input').checked) routes[row.dataset.name] = row.querySelector('select').value;
+  }
+  if (!Object.keys(routes).length) {
+    toast('请至少勾选一座纪念碑', 'err');
+    return null;
+  }
+  return {limit, routes};
 }
 
 function displayStatus(it, remaining, round, active) {
@@ -204,8 +266,9 @@ function paintRows() {
       row.querySelector('.status span').textContent = STATUS_LABEL[status];
     }
     const cells = row.cells;
-    cells[2].textContent = it.path || '—';
-    cells[2].classList.toggle('dim', !it.path);
+    const route = cells[2].querySelector('select');
+    route.hidden = !!(active && it.path);
+    cells[2].querySelector('span').textContent = route.hidden ? it.path : '';
     cells[3].textContent = it.opened_iso?.slice(11, 19) || '—';
     cells[3].title = (it.opened_iso || '').replace('T', ' ');
     cells[4].textContent = remaining ? fmtSeconds(remaining) : '—';
@@ -238,6 +301,7 @@ function showMode() {
       $('#raid-' + key).textContent = data[key] || 0;
     }
     $('#raid-target').textContent = data.target || '纪念碑公会周边';
+    $('#raid-count').textContent = live ? '已进场 ' + (data.fights || 0) : '按进场计数';
     $('#raid-hero').textContent = data.turn ? '第 ' + data.turn + ' 回合 · 血量 ' + (data.hp ?? '未知') : '';
     $('#raid-note').textContent = data.message || '自动显示副本、检查职业并绑定公会复活点。';
   }
@@ -318,9 +382,9 @@ function renderStatus(st) {
     : runner.exit_code ? '退出码 ' + runner.exit_code : '空闲';
   $('#badge-run').classList.toggle('is-err', !runner.running && !!runner.exit_code);
   ensureRows(items);
+  syncPlan();
   state.monumentBase = { at: Date.now(), items };
   paintRows();
-  renderRound(round);
   if (st.mode?.id && state.catalog.default !== st.mode.id) {
     state.catalog.default = st.mode.id;
     $('#mode-select').value = st.mode.id;
@@ -341,6 +405,11 @@ async function pollStatus() {
 async function loadCatalog() {
   const data = await api('/api/modes');
   state.catalog = { modes: data.modes || [], reserved: data.reserved || [], default: data.default || '' };
+  if (!state.plans) {
+    state.plans = data.plans || {};
+    $('#raid-limit').value = state.plans.local_raid?.limit ?? modeById('local_raid')?.max_fights ?? 8;
+    $('#mon-limit').value = state.plans.event_monument_12f?.limit ?? 0;
+  }
   fillModeSelects();
   showMode();
 }
@@ -473,7 +542,9 @@ async function startBot() {
   }
   try {
     const redline = mode === 'local_raid' && $('#raid-redline').checked;
-    await api('/api/start', { method: 'POST', body: { mode, redline } });
+    const plan = readPlan(mode === 'local_raid');
+    if (!plan) return;
+    await api('/api/start', { method: 'POST', body: { mode, redline, plan } });
     $('#raid-redline').checked = false;
     toast('挂机已启动', 'ok');
     pollStatus();
@@ -622,6 +693,11 @@ async function boot() {
   $('#btn-kill').addEventListener('click', killBot);
   $('#btn-open-once').addEventListener('click', openMonumentDialog);
   $('#mode-select').addEventListener('change', showMode);
+  $('#mon-limit').addEventListener('input', syncPlan);
+  $('#pick-all').addEventListener('change', e => {
+    $('#monument-grid').querySelectorAll('input').forEach(el => { el.checked = e.target.checked; });
+    syncPlan();
+  });
   $('#btn-test').addEventListener('click', runSelfTest);
   $('#btn-logs').addEventListener('click', () => openTarget('logs'));
   $('#btn-clear').addEventListener('click', () => {

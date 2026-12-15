@@ -35,7 +35,7 @@ BASE_DIR = GUI_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 STATIC_DIR = GUI_DIR / "static"
 STATE_DIR = BASE_DIR / "state"
 LOGS_DIR = BASE_DIR / "logs"
@@ -201,6 +201,8 @@ def mode_catalog() -> dict[str, Any]:
                         "display_name": m.get("display_name", mid),
                         "expected_floors": m.get("expected_floors"),
                         "description": m.get("description", ""),
+                        "paths": m.get("four_paths", []),
+                        "max_fights": m.get("max_fights"),
                         "available": True,
                     }
                 )
@@ -733,6 +735,7 @@ def collect_monuments() -> dict[str, Any]:
             "session_round": int(rnd.get("session_round", 1) or 1),
             "phase": rnd.get("phase", ""),
             "opened": len(rnd.get("opened_monuments") or []),
+            "entries": int(rnd.get("session_entries", 0)),
             "completed": len(completed),
             "failed": len(failed),
             "total": len(names),
@@ -912,7 +915,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(api_status())
                 return
             if path == "/api/modes":
-                self._json({"ok": True, **mode_catalog()})
+                self._json({"ok": True, **mode_catalog(),
+                            "plans": read_json(STATE_DIR / "run_preferences.json", {})})
                 return
             if path == "/api/config":
                 self._json(
@@ -963,6 +967,14 @@ class Handler(BaseHTTPRequestHandler):
                     self._error(409, "已有任务在运行，请先停止")
                     return
                 argv = build_child_argv("bot", mode_id)
+                if "plan" in payload:
+                    from custom.modes import load_mode, validate_plan
+                    plan = validate_plan(load_mode(BASE_DIR, mode_id), payload["plan"])
+                    argv.extend(["--run-plan", json.dumps(plan, ensure_ascii=False, separators=(",",":"))])
+                    prefs = STATE_DIR / "run_preferences.json"
+                    plans = read_json(prefs,{})
+                    plans[mode_id] = plan
+                    write_json_atomic(prefs,plans)
                 if mode_id == "local_raid" and payload.get("redline") is True:
                     argv.append("--allow-redline-defeat")
                 self._json({"ok": True, **_RUNNER.start(argv, "bot")})

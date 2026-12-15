@@ -1,0 +1,118 @@
+"""本地副本巡查坐标。将冷却目标记在地图上，不按怪名或屏幕坐标拉黑。"""
+from dataclasses import dataclass
+import re
+import time
+
+import cv2
+
+from custom.raid_vision import raid_targets
+
+
+def retry_delay(frame):
+    """游戏显示整分钟时向下取整。额外留一分，不沿用纪念碑的 1 分钟就绪规则。"""
+    point = frame.at("再次挑战")
+    if not point:
+        return None
+    line = "".join(t for t,x,y in sorted(frame.words,key=lambda w:w[1]) if abs(y-point[1]) < 24)
+    units = re.findall(r"(\d+)\s*(小时|分钟|秒)", line)
+    if not units:
+        return 90
+    seconds = sum(int(n)*{"小时":3600, "分钟":60, "秒":1}[u] for n,u in units)
+    return max(10, seconds + (3 if "秒" in line else 60))
+
+
+def map_edges(image):
+    small = cv2.resize(image, (180,320), interpolation=cv2.INTER_AREA)
+    edges = cv2.Canny(small,48,118)
+    # 只跟随地形移动，排除顶栏、人物和两侧固定菜单。
+    edges[:44] = edges[269:] = 0
+    edges[:143,:32] = edges[:72,143:] = edges[198:244,148:] = edges[139:186,67:116] = 0
+    return edges
+
+
+def map_motion(before, after, tap):
+    # MuMu 实测地图每格 64px。限制在点击方向附近，防止把两只同名怪对齐。
+    expected = [round((p-c)/64)*64 for p,c in zip(tap,(390,670))]
+    scores = cv2.matchTemplate(cv2.copyMakeBorder(after,128,128,128,128,0), before,
+                               cv2.TM_CCORR_NORMED)
+    choices = []
+    for dx in range(-448,449,64):
+        for dy in range(-448,449,64):
+            if (dx or dy) and ((dx-expected[0])**2+(dy-expected[1])**2 > 182**2):
+                continue
+            x,y = 128-dx//4,128-dy//4
+            score = float(scores[y-3:y+4,x-3:x+4].max())
+            choices.append((score,dx,dy))
+    score,dx,dy = max(choices)
+    if score < .28:
+        return tuple(expected)
+    return dx,dy
+
+
+@dataclass
+class Spot:
+    xy: tuple
+    name: str
+    until: float
+
+
+class RaidMap:
+    def __init__(self):
+        self.offset = (0,0)
+        self.home = None
+        self.spots = []
+        self.focus = None
+
+    def world_point(self, pt):
+        return tuple(p+d for p,d in zip(pt,self.offset))
+
+    def screen_point(self, spot):
+        return tuple(p-d for p,d in zip(spot.xy,self.offset))
+
+    def advance(self, before, after, tap):
+        dx,dy = map_motion(map_edges(before), map_edges(after),tap)
+        self.offset = (self.offset[0]+dx,self.offset[1]+dy)
+
+    def respawn(self, image):
+        self.offset = map_motion(self.home,map_edges(image),(390,670)) if self.home is not None else (0,0)
+
+    def nearby(self, pt, radius=138):
+        x,y = self.world_point(pt)
+        return next((s for s in self.spots if (s.xy[0]-x)**2+(s.xy[1]-y)**2 < radius**2),None)
+
+    def remember(self, pt, name, seconds):
+        spot = self.nearby(pt)
+        if spot is None:
+            spot = Spot(self.world_point(pt),name,0)
+            self.spots.append(spot)
+        spot.until = time.monotonic()+seconds
+        return spot
+
+    def blocked(self, pt):
+        spot = self.nearby(pt)
+        return spot is not None and spot.until > time.monotonic()
+
+    def forget(self, pt):
+        spot = self.nearby(pt)
+        if spot:
+            self.spots.remove(spot)
+
+    def walk_point(self, pt, image):
+        """巡查落点也可能直接碰怪。优先改点同方向的空地，不连点详情。"""
+        targets = raid_targets(image)
+        for dx,dy in ((0,0),(0,-160),(0,160),(160,0),(-160,0),(160,-128),(-160,-128)):
+            x,y = pt[0]+dx,pt[1]+dy
+            if not (65 <= x <= 640 and 230 <= y <= 1040):
+                continue
+            if (x<120 and y<565) or (x>590 and 774<y<956) or (x>570 and y<305):
+                continue
+            if self.nearby((x,y),175) or any((x-a)**2+(y-b)**2<165**2 for a,b in targets):
+                continue
+            return x,y
+
+    def towards(self, spot):
+        x,y = self.screen_point(spot)
+        if 110 <= x <= 594 and 265 <= y <= 985:
+            return None
+        scale = max(abs(x-390)/245,abs(y-670)/315,1)
+        return round(390+(x-390)/scale),round(670+(y-670)/scale)

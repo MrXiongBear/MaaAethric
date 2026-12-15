@@ -171,6 +171,35 @@ def apply_mode(
     return merged
 
 
+def validate_plan(mode, plan):
+    """桌面和命令行共用一套校验。未选中的碑不出现在 routes 里，空路线表示自动。"""
+    if not isinstance(plan, dict) or type(plan.get("limit")) is not int:
+        raise ValueError("请填写整数次数")
+    limit = plan["limit"]
+    if mode["mode_id"] == LOCAL_RAID:
+        if not 1 <= limit <= 60 or set(plan) != {"limit"}:
+            raise ValueError("本地副本请填写 1 至 60 场")
+        return {"limit":limit}
+    if not 0 <= limit <= 999:
+        raise ValueError("纪念碑请填写 0 至 999 座，0 表示不限")
+    routes = plan.get("routes")
+    if not isinstance(routes, dict) or not routes or set(routes)-set(mode["monument_order"]):
+        raise ValueError("请至少选择一座有效纪念碑")
+    if any(p not in ["", *mode["four_paths"]] for p in routes.values()):
+        raise ValueError("请选择有效路线")
+    return {"limit":limit, "routes":{n:routes[n] for n in mode["monument_order"] if n in routes}}
+
+
+def apply_plan(config, plan):
+    plan = validate_plan(config["mode"], plan)
+    if config["mode_id"] == LOCAL_RAID:
+        config["mode"]["max_fights"] = plan["limit"]
+    else:
+        routes = plan["routes"]
+        config["monument"].update(monument_order=list(routes), entry_limit=plan["limit"],
+                                  preferred_paths={n:p for n,p in routes.items() if p})
+
+
 def describe_mode(config: dict[str, Any]) -> str:
     """一行模式摘要，启动横幅与报告都用它。"""
     mode = config.get("mode") or {}

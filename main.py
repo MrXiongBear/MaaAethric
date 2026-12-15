@@ -303,6 +303,11 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
     boot_scr = boot_info["screen"]
     boot_floor = boot_info.get("floor") or (0, 0)
     wrong_mode = is_wrong_monument_mode(boot_floor[1], hub.expected_floors)
+    restricted = bool(hub.state.entry_limit or hub.state.preferred_paths or
+                      hub.monument_order != config["mode"]["monument_order"])
+    if restricted and boot_scr in ("combat", "monument_room") and (
+            wrong_mode or hub.state.round_state.get("current_monument") not in hub.monument_order):
+        return "当前关卡未确认属于已选纪念碑，请回地图再启动"
     hub.state.begin_session(
         resume_active=boot_scr in ("combat", "monument_room") and not wrong_mode,
         lifetime_s=hub.monument_lifetime_s,
@@ -323,6 +328,10 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
     )
 
     if boot_scr in ("combat", "monument_room"):
+        current = hub.state.round_state.get("current_monument")
+        if restricted and current not in hub.monument_order:
+            return "未确认续打的纪念碑，已停止"
+        hub.state.count_entry(current)
         print("[Startup Detector] >>> 角色已在纪念碑关卡/战斗画面内！立即启动断点续打接管当前纪念碑 <<<")
         if boot_info["sub_state"] == "minimap_open":
             ctrl.post_click(360, 1185).wait()
@@ -385,6 +394,8 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
             opened_set = set(hub.state.round_state.get("opened_monuments", []))
             for m_name in hub.monument_order:
                 check_stop_signal(hub, tasker)
+                if hub.state.at_limit():
+                    break
                 if m_name in opened_set:
                     continue
 
@@ -462,6 +473,9 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                 _, cur_info = inspect_live_screen(tasker, ctrl, hub)
                 if cur_info["screen"] in ("combat", "monument_room"):
                     cur_m = hub.state.round_state.get("current_monument")
+                    if restricted and not hub.state.slot_allowed(cur_m) and not hub.state.is_monument_done_or_skipped(cur_m):
+                        return "当前关卡不在本次计划内，已停止"
+                    hub.state.count_entry(cur_m)
                     # 断点续打也必须是活动模式：13 层是普通纪念碑（大纪念碑·默认模式），
                     # 在里面清完既耗掉整个窗口、又会被 11/13 的标题字形误读拖死（008 实测空转 2 小时）
                     cur_floor = cur_info.get("floor") or (0, 0)
@@ -548,8 +562,11 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                     recover_to_clean_overworld(tasker, ctrl, hub)
                     continue
                 print("[Phase 3-6] >>> 开始攻略当前纪念碑 (1~12层) <<<")
+                hub.state.count_entry(hub.state.round_state.get("current_monument"))
                 run_task_interruptible(tasker, hub, "ClearActiveMonument")
 
+            if hub.state.at_limit():
+                return f"已达到本次纪念碑进场上限 {hub.state.entry_limit} 座，不再开新碑"
             hub.state.set_phase("cooldown")
 
         # ---------- Phase 7 防空转死循环护栏 ----------
@@ -704,6 +721,7 @@ def main() -> int:
         help="列出 config/modes/ 下所有可用模式后退出",
     )
 
+    parser.add_argument("--run-plan", help="本次运行的次数、纪念碑和路线")
     args = parser.parse_args()
     if args.list_modes:
         print(f"可用模式（默认 {DEFAULT_MODE}）：")
@@ -719,6 +737,9 @@ def main() -> int:
         return 0
     try:
         config = load_config(args.mode)
+        if args.run_plan is not None:
+            from custom.modes import apply_plan
+            apply_plan(config, json.loads(args.run_plan))
     except (FileNotFoundError, ValueError) as exc:
         print(f"[Mode] 模式加载失败：{exc}")
         return 2

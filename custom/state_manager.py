@@ -85,6 +85,8 @@ class StateManager:
         self.expected_floors = expected_floors
         self.monument_order = list(monument_order or DEFAULT_MONUMENTS)
         self.four_paths = list(four_paths or DEFAULT_PATHS)
+        self.entry_limit = 0
+        self.preferred_paths = {}
 
         self.timers: dict[str, Any] = self._load_timers()
         self.round_state: dict[str, Any] = self._load_round_state()
@@ -114,6 +116,8 @@ class StateManager:
             "monument_path_map": {},
             "current_monument": None,
             "session_clear_counts": {},
+            "session_entries": 0,
+            "counted_monuments": [],
             "total_clear_counts": {},
             "updated_at": "",
         }
@@ -180,6 +184,25 @@ class StateManager:
 
     # -------------------- 独立 1 小时冷却计时器 --------------------
 
+    def at_limit(self):
+        return bool(self.entry_limit and self.round_state["session_entries"] >= self.entry_limit)
+
+    def slot_allowed(self, name):
+        if name not in self.monument_order or self.is_monument_done_or_skipped(name):
+            return False
+        return not self.at_limit() or name in self.round_state["counted_monuments"]
+
+    def count_entry(self, name):
+        # 首次开碑即占用一次，随后点日常继续、断线重进同一座都不重复计数。
+        counted = self.round_state["counted_monuments"]
+        if name in counted or name not in self.monument_order or self.at_limit():
+            return
+        counted.append(name)
+        self.round_state["session_entries"] += 1
+        self.save_round_state()
+        if self.entry_limit:
+            print(f"[Plan] {name} 本次已进场 {self.round_state['session_entries']}/{self.entry_limit}")
+
     def record_monument_opened(self, monument_name: str, timestamp: Optional[float] = None) -> float:
         """确认进入房间 1 OF 12 时调用，立刻记录该纪念碑独立开启时间戳并落盘。"""
         now = float(timestamp if timestamp is not None else time.time())
@@ -193,6 +216,7 @@ class StateManager:
         opened_list: list[str] = self.round_state.setdefault("opened_monuments", [])
         if monument_name not in opened_list:
             opened_list.append(monument_name)
+        self.count_entry(monument_name)
         self.save_round_state()
         return now
 
@@ -242,6 +266,7 @@ class StateManager:
         new_state["round_id"] = int(prev.get("round_id", 0) or 0) + 1
         new_state["session_round"] = int(prev.get("session_round", 1) or 1) + 1
         new_state["session_clear_counts"] = dict(prev.get("session_clear_counts") or {})
+        new_state["session_entries"] = int(prev.get("session_entries", 0))
         new_state["total_clear_counts"] = dict(prev.get("total_clear_counts") or {})
         self.round_state = new_state
         self.save_round_state()
@@ -257,7 +282,12 @@ class StateManager:
     def pick_unused_path(self, visible_paths: Optional[list[str]] = None) -> str:
         """从四条之路中选择一条本轮尚未使用的之路（确保 4 座纪念碑各选 1 条不重复）。"""
         used: list[str] = self.round_state.get("used_paths", [])
+        chosen = self.preferred_paths.get(self.round_state.get("current_monument"))
+        if chosen:
+            return chosen
         unused = [p for p in self.four_paths if p not in used]
+        reserved = set(self.preferred_paths.values())
+        unused = [p for p in unused if p not in reserved] or unused
         if not unused:
             # 若 4 条已全用完（异常重进兜底），循环回第 1 条
             unused = list(self.four_paths)

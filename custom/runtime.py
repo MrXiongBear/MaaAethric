@@ -153,6 +153,8 @@ class RuntimeHub:
             four_paths=self.four_paths,
             expected_floors=self.expected_floors,
         )
+        self.state.entry_limit = mon_cfg.get("entry_limit", 0)
+        self.state.preferred_paths = dict(mon_cfg.get("preferred_paths", {}))
         self.session = SessionContext()
         self.battle = BattleContext()
         self.floor = FloorContext(total_floors=self.expected_floors)

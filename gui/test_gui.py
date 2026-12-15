@@ -342,6 +342,11 @@ def _run_isolated_gui_selftest() -> int:
               "切换玩法后保留纪念碑技能")
 
         # 3) 子进程启停
+        for mode_id, plan in (("event_monument_12f",{"routes":{}, "limit":1}),
+                              ("local_raid",{"limit":0})):
+            code, _ = request(base, "/api/start", "POST", {"mode":mode_id, "plan":plan})
+            check(code == 400 and not request(base,"/api/status")[1]["runner"]["running"],
+                  f"{mode_id} 无效选项不启动")
         code, started = request(base, "/api/start", "POST", {"mode": "event_monument_12f"})
         check(code == 200 and started.get("pid"), "POST /api/start 拉起子进程", str(started))
         pid = int(started.get("pid") or 0)

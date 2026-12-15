@@ -330,7 +330,7 @@ class ChooseUniquePathAct(CustomAction):
         target_path = self.hub.state.pick_unused_path(list(visible_map.keys()))
         print(
             f"[FourPaths] 本轮已用路线={self.hub.state.round_state.get('used_paths', [])} -> "
-            f"本次分配不重复路线: {target_path}"
+            f"本次选择路线: {target_path}"
         )
 
         for attempt in range(6):

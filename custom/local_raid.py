@@ -8,6 +8,7 @@ from maa.tasker import Tasker
 from custom.engine import (PROJECT_ROOT, build_adb_controller, detect_adb_endpoint,
                            GracefulStopRequested, ocr_screen_items)
 from custom.raid_vision import Frame, match, raid_targets
+from custom.raid_map import RaidMap, retry_delay, map_edges
 from custom.state_manager import save_json_utf8_nobom
 from custom.vision_utils import imwrite_utf8
 
@@ -51,6 +52,8 @@ class Raid:
         self.path.mkdir(parents=True, exist_ok=True)
         self.last = None
         self.redline_used = False
+        self.map = RaidMap()
+        self.selected = None
         self.data = dict(fights=0, wins=0, losses=0, potions=0, turn=0, hp=None, target="",
                          phase="准备", message="", started=time.time())
 
@@ -171,12 +174,15 @@ class Raid:
         self.tap(f.at("继续",(135,800,590,1260),True),1.6)
         # 胜利继续后游戏会短暂重现刚才的进场按钮，必须关闭详情，禁止原位置连按。
         back = self.wait(lambda s: s.world() or s.at("本地副本活动"),"未返回副本详情或地图",9)
+        if self.selected and result == "战败":
+            self.cooldown(self.selected, self.data["target"], retry_delay(back) or 900)
         if not back.world():
             self.close()
         self.wait(Frame.world,"未确认返回麦若普斯",10)
         self.data["wins" if result=="胜利" else "losses"] += 1
         if result == "战败":
             self.redline_used = True
+            self.map.respawn(self.last.im)
         self.report(result, "已确认回到麦若普斯")
         return result
 
@@ -350,23 +356,60 @@ class Raid:
         self.layers(f)
         self.change_class()
         self.bind_guild()
+        self.map.home = map_edges(self.last.im)
+
+    def cooldown(self, pt, name, seconds):
+        spot = self.map.remember(pt,name,seconds)
+        when = time.strftime("%H:%M:%S",time.localtime(time.time()+seconds))
+        self.report("冷却",f"{name} · 地图位置 {spot.xy} · {when} 再查，先找其他目标")
+
+    def wait_for_retry(self):
+        if not self.map.spots:
+            return False
+        spot = min(self.map.spots,key=lambda s:s.until)
+        self.map.focus = spot
+        self.data["retry_at"] = time.time()+max(0,spot.until-time.monotonic())
+        when = time.strftime("%H:%M:%S",time.localtime(self.data["retry_at"]))
+        self.report("等待冷却",f"已巡查周边 · {spot.name} 预计 {when} 再查")
+        self.sleep(max(0,spot.until-time.monotonic()))
+        self.check()
+        self.data.pop("retry_at",None)
+        self.wait(Frame.world,"等待结束后未确认麦若普斯地图")
+        self.map.spots.remove(spot)
+        return True
+
+    def moves(self):
+        # 到期先回到冷却怪附近，再补查周边。每一步都用最新地图修正方向。
+        yield None
+        if self.map.focus:
+            for _ in range(7):
+                pt = self.map.towards(self.map.focus)
+                if not pt:
+                    break
+                yield pt
+            self.map.focus = None
+        yield from self.mode["patrol"]
 
     def explore(self):
-        route = self.mode["patrol"]
-        for step, move in enumerate([None]+route):
+        for step, move in enumerate(self.moves()):
             self.check()
             if not self.last.world():
                 raise Uncertain("巡查前未确认麦若普斯")
             if move:
+                move = self.map.walk_point(move,self.last.im)
+            if move:
+                prev = self.last.im
                 self.tap(move,1.9)
-                self.see()
-            self.report("巡查",f"公会周边 · 第 {step+1}/{len(route)+1} 处")
+                if self.see().world():
+                    self.map.advance(prev,self.last.im,move)
+            self.report("巡查",f"公会周边 · 第 {step+1} 处 · 已进场 {self.data['fights']}/{self.mode['max_fights']}")
+            pt = move
             tried = []
             for _ in range(7):
                 f = self.last
                 if f.world():
-                    candidates = [pt for pt in raid_targets(f.im) if
-                                  all((pt[0]-x)**2+(pt[1]-y)**2>105**2 for x,y in tried)]
+                    candidates = [p for p in raid_targets(f.im) if not self.map.blocked(p) and
+                                  all((p[0]-x)**2+(p[1]-y)**2>105**2 for x,y in tried)]
                     if not candidates:
                         break
                     pt = candidates[0]
@@ -384,15 +427,20 @@ class Raid:
                                   "未确认私人副本进战按钮或冷却状态，未长按",10)
                     if f.world():
                         continue
+                _,ty = f.at("本地副本活动")
+                name = next((t for t,x,y in f.words if 205<x<610 and ty+15<y<ty+70),"本地副本").strip("-")
                 if f.at("再次挑战") or f.at("公开"):
-                    self.report("跳过","该目标仍在冷却" if f.at("再次挑战") else "非私人目标")
+                    if f.at("再次挑战") and f.at("私人"):
+                        self.cooldown(pt,name,retry_delay(f))
+                    else:
+                        self.report("跳过","非私人目标或未确认归属")
                     self.close()
                     self.wait(Frame.world,"未退回地图")
                     continue
                 if not f.enter():
                     raise Uncertain("未同时确认本地副本标题、私人标记和进战按钮")
-                tx,ty = f.at("本地副本活动")
-                name = next((t for t,x,y in f.words if 205<x<610 and ty+15<y<ty+70),"本地副本").strip("-")
+                self.selected = pt
+                self.map.forget(pt)
                 self.data.update(target=name,turn=0,hp=None)
                 self.report("进场", name)
                 self.save("entry")
@@ -422,10 +470,14 @@ def run_raid(config, probe=False):
             return 0
         bot.report("准备","检查麦若普斯地图")
         bot.prepare()
-        for _ in range(bot.mode["max_defeats"]+1):
+        while True:
+            bot.check()
             end = bot.explore()
-            if end != "复活":
-                break
+            if end == "复活":
+                continue
+            if end == "本轮公会周边巡查结束" and bot.wait_for_retry():
+                continue
+            break
         bot.report("结束",end)
         return 0
     except (KeyboardInterrupt, GracefulStopRequested) as exc:

@@ -306,6 +306,8 @@ def check_required_files(stage: Path, with_runtime: bool) -> None:
         "tests/local_raid.py",
         "custom/local_raid.py",
         "custom/raid_vision.py",
+        "custom/raid_map.py",
+        "tests/run_plan.py",
         "config/modes/local_raid.json",
         "resource/samples/local_raid/burn.png",
         "resource/image/local_raid/layers.png",
@@ -349,7 +351,7 @@ def make_zip(stage: Path, zip_path: Path, top_dir: str) -> tuple[int, int]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="构建 MaaAethric 绿色便携发布包")
-    ap.add_argument("--version", default="1.3.0", help="发布版本号（默认 1.3.0）")
+    ap.add_argument("--version", default="1.3.1", help="发布版本号（默认 1.3.1）")
     ap.add_argument("--no-runtime", action="store_true", help="不打运行时（需目标机自带 Python）")
     ap.add_argument("--python-home", default="", help="指定基础 Python 目录（默认自动探测）")
     ap.add_argument("--keep-staging", action="store_true", help="保留 build/ 暂存目录")

@@ -1286,16 +1286,23 @@ class EnterDailySlotAct(CustomAction):
             matched_name: Optional[str] = None
             best_dy = 9999.0
             for t, lbox, _ in left_items:
-                for m in self.hub.monument_order:
+                # 先在所有碑里匹配最近的名字，再过滤，防止把未选碑误配给上方的碑。
+                for m in MONUMENT_MAP_META:
                     short = MONUMENT_MAP_META[m]["short_kw"]
                     if short in t:
                         dy = cy - lbox[1]
                         if 0 <= dy <= 260 and dy < best_dy:
                             best_dy = dy
                             matched_name = m
+            if matched_name and matched_name not in self.hub.monument_order:
+                continue
             if matched_name and matched_name in failed_set:
                 print(f"[DailySlot] 跳过本轮已标记翻车的槽位: {matched_name}")
                 continue
+            if (self.hub.state.entry_limit or self.hub.state.preferred_paths or
+                    set(self.hub.monument_order) != set(MONUMENT_MAP_META)):
+                if not self.hub.state.slot_allowed(matched_name):
+                    continue
             remaining = daily_slot_remaining(
                 matched_name, self.hub.state.timers, self.hub.monument_lifetime_s, now_ts
             )

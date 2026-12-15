@@ -130,6 +130,18 @@ input[type=checkbox] { margin: 0; appearance: none; width: 30px; height: 17px; b
 input[type=checkbox]::before { content: ""; display: block; width: 11px; height: 11px; border-radius: 50%; background: #eceff1; }
 input[type=checkbox]:checked { background: var(--jade); }
 input[type=checkbox]:checked::before { transform: translateX(13px); background: #13332a; }
+.quota, .stone-pick { display: inline-flex; align-items: center; gap: 7px; }
+.quota { color: var(--soft); font-size: 13px; }
+.quota span { color: var(--muted); font-size: 12px; }
+.quota input[type=number] { padding: 2px 4px 2px 9px; min-height: 28px; width: 62px; color: var(--ink); }
+.stone-pick { cursor: pointer; }
+.stone-pick input[type=checkbox] { appearance: auto; width: 15px; height: 15px; accent-color: var(--jade); }
+.stone-pick input::before { display: none; }
+.stone-pick .stone { margin: 0; }
+.route-choice { font-size: 13px; min-height: 29px; padding: 2px 5px; min-width: 98px; cursor: pointer; }
+.route-choice:disabled { cursor: default; }
+tbody tr.excluded { opacity: .52; }
+tbody tr.excluded th { opacity: 1; }
 #log-body { overflow: auto; padding: 9px 20px; scrollbar-width: thin; color: var(--soft); outline-offset: -2px; }
 .log-line { display: grid; grid-template-columns: 68px 1fr; gap: 14px; font-size: 13px; line-height: 26px; overflow-wrap: anywhere; }
 .log-line time { color: var(--muted); font-size: 12px; letter-spacing: .5px; }

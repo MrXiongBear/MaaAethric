@@ -77,6 +77,8 @@ def run_selected(args, config):
     if args.test_raid or args.test_all:
         from tests.local_raid import run_local_raid
         run_local_raid()
+        from tests.run_plan import run_plans
+        run_plans()
         ran_any_test = True
     if args.test_gui or args.test_all:
         run_test_gui()

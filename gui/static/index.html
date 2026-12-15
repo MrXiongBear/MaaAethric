@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="dark">
 <title>MaaAethric</title>
 <link rel="icon" href="/static/mark.svg">
-<link rel="stylesheet" href="/static/style.css?v=130">
-<script defer src="/static/app.js?v=130"></script>
+<link rel="stylesheet" href="/static/style.css?v=131">
+<script defer src="/static/app.js?v=131"></script>
 </head>
 <body>
 <header>
@@ -45,13 +45,14 @@
     <section class="panel progress" aria-label="纪念碑进度">
       <div class="bar">
         <h2 id="round-id">本轮进度</h2><span id="round-phase"></span>
+        <label class="quota">本次打<input id="mon-limit" type="number" min="0" max="999" required value="0" aria-label="纪念碑总次数">座 <span id="mon-hint">0 不限</span></label>
         <div class="stats">已开启 <b id="opened">—</b><span>跳过 <b id="skipped">—</b></span>
           <span>已通关 <b id="cleared">—</b></span><div id="segments" aria-hidden="true"></div>
         </div>
       </div>
       <div class="scroll-table">
         <table aria-label="各纪念碑的进度和冷却时间">
-          <thead><tr><th>纪念碑</th><th>当前状态</th><th>本轮路线</th><th>开启时间</th><th>冷却剩余</th><th>本次通关</th><th>累计通关</th></tr></thead>
+          <thead><tr><th><label class="stone-pick"><input type="checkbox" id="pick-all" checked aria-label="全选纪念碑">纪念碑</label></th><th>当前状态</th><th>路线选择</th><th>开启时间</th><th>冷却剩余</th><th>本次通关</th><th>累计通关</th></tr></thead>
           <tbody id="monument-grid"></tbody>
         </table>
       </div>
@@ -59,6 +60,7 @@
     <section class="panel" id="raid-panel" aria-label="本地副本进度" hidden>
       <div class="bar">
         <h2>本地副本</h2><span id="raid-phase"></span>
+        <label class="quota">本次打<input id="raid-limit" type="number" min="1" max="60" required value="8" aria-label="本地副本总次数">场 <span id="raid-count"></span></label>
         <div class="stats">胜利 <b id="raid-wins">0</b><span>战败 <b id="raid-losses">0</b></span>
           <span>小蓝瓶 <b id="raid-potions">0</b></span>
         </div>
