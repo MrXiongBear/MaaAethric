@@ -1,6 +1,6 @@
 """纪念碑进场前检查。只从干净大地图打开角色菜单，不接管副本战斗。"""
 import time
-from custom.raid_vision import Frame
+from custom.raid_vision import Frame, finish_class_change
 from custom.screen_state import find_close_x_button, is_clean_overworld_image
 from custom.vision_utils import ensure_720p, imwrite_utf8
 
@@ -38,12 +38,7 @@ def status_class(f):
 
 
 def summoner_card(f):
-    if not f.at("召唤师之路", (215, 10, 510, 110)) or f.at("法术槽位"):
-        return None
-    for t, x, y in f.words:
-        if TARGET in t and 175 < y < 1100 and (
-                SPECIALTY in t or f.at(SPECIALTY, (x-120, y, x+120, y+82), True)):
-            return x, y
+    return f.class_card("summoner")
 
 
 def free_conversion(f):
@@ -136,18 +131,19 @@ class MonumentGuard:
         if status_class(f) == "beowulf":
             print(f"[Guard] 检出贝奥武夫，准备切回{TARGET} / {SPECIALTY}")
             self.tap(f.at("更换职业", (20, 540, 255, 805), True), 1.6)
-            f = self.wait(lambda s: s.at("之路", (215, 10, 510, 110)), "未确认职业列表")
-            if f.at("驯兽师之路", (215, 10, 510, 110)) and not has_banner(f):
-                arrow = f.at("净土之民", (560, 55, 717, 155), True)
+            f = self.wait(Frame.class_page, "未确认职业列表")
+            if f.class_page() == "beowulf":
+                arrow = f.class_arrow("summoner")
                 if not arrow:
                     self.stop("没有找到召唤师分类")
-                self.tap((arrow[0], 72), 1.35)
-            for _ in range(5):
-                f = self.wait(lambda s: s.at("召唤师之路", (215, 10, 510, 110))
-                              and not has_banner(s), "未确认召唤师之路")
+                self.tap(arrow, 1.35)
+            for attempt in range(9):
+                f = self.wait(lambda s: s.class_page()=="summoner", "未确认召唤师之路")
                 pt = summoner_card(f)
                 if pt:
                     break
+                if attempt == 8:
+                    self.stop("未找到御夫座冠位召唤师和重装守卫")
                 if self.hub.should_stop():
                     raise GuardError("用户停止")
                 self.ctrl.post_swipe(476, 984, 476, 336, 415).wait()
@@ -157,10 +153,7 @@ class MonumentGuard:
             self.tap(pt)
             f = self.wait(free_conversion, "未核实目标职业、专精或免费转换按钮")
             self.tap(free_conversion(f), 1.1)
-            f = self.wait(lambda s: s.at("职业更换成功") and s.at("继续", (90, 650, 650, 1230), True),
-                          "未确认职业更换成功", 10)
-            self.tap(f.at("继续", (90, 650, 650, 1230), True), 1)
-            self.close(self.wait(summoner_card, "未返回召唤师列表"))
+            self.close(finish_class_change(self.wait,self.tap,"summoner"))
             f = self.wait(lambda s: status_class(s) == "summoner", "转换后状态页职业不符，未开碑")
         self.close(f)
         self.close(self.wait(self.menu, "未回到角色菜单"))

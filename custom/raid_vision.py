@@ -68,6 +68,19 @@ def raid_targets(im):
     return found
 
 
+def finish_class_change(wait, tap, page):
+    """仅在已核准免费转换后使用。属性动画会提前显示继续，成功横幅也会淡出。"""
+    def returned(s):
+        return s.class_page()==page or (page=="beowulf" and (s.world() or s.at("主菜单")))
+    for _ in range(3):
+        f = wait(lambda s: returned(s) or s.class_continue(),
+                 "职业转换后未确认属性结算或目标列表", 10)
+        if returned(f):
+            return f
+        tap(f.class_continue(), 1.15)
+    return wait(returned, "职业转换后未回到目标列表")
+
+
 class Frame:
     def __init__(self, image, items):
         self.im = image
@@ -130,15 +143,62 @@ class Frame:
             return None
         return self.at("长按进入战斗",(118,315,650,1000),True)
 
-    def class_card(self):
-        return next(((x,y) for t,x,y in self.words if "御夫座" in t and "贝奥武夫" in t
-                     and self.at("强袭",(x-165,y-20,x+165,y+88))),None)
+    def class_page(self):
+        """只读中间标题。左右是相邻分类，两页都有「御夫座」。"""
+        if self.at("法术槽位") or self.at("世界副本已完成") or self.at("职业更换成功") or self.at("你已经达到"):
+            return None
+        for page, title, label in (("beowulf","驯兽师之路","瓦尔哈拉"),
+                                   ("summoner","召唤师之路","净土之民")):
+            if self.at(title,(216,25,505,80),True) or self.at(label,(215,78,510,134),True):
+                return page
+
+    def class_continue(self):
+        if self.at("职业更换成功") or (self.at("你已经达到") and self.at("等级")
+                                    and self.at("血量") and self.at("防御") and self.at("你已学习")):
+            return self.at("继续",(105,650,640,1230),True)
+
+    def class_arrow(self, target):
+        page = self.class_page()
+        if page == "summoner" and target == "beowulf" and self.at("瓦尔哈拉",(40,78,194,151),True):
+            return 55,72
+        if page == "beowulf" and target == "summoner" and self.at("净土之民",(533,78,700,151),True):
+            return 665,72
+
+    def class_card(self, page="beowulf"):
+        if self.class_page() != page:
+            return None
+        name,spec = {"beowulf":("贝奥武夫","强袭者"),
+                     "summoner":("冠位召唤师","重装守卫")}[page]
+        for text,x,y in self.words:
+            if not (395<x<673 and 172<y<1100 and "御夫座" in text and name in text):
+                continue
+            # 未选中时会换行成「强」和「袭者」，只拼同一张卡下方的文字。
+            title = text + "".join(t for t,u,v in sorted(self.words,key=lambda a:(a[2],a[1]))
+                                   if u>390 and abs(u-x)<125 and y<v<=y+78)
+            if spec in title:
+                return x,y
+
+    def on_travel_map(self):
+        return bool(match(self.im,"map_location",(488,1120,637,1274),.94))
+
+    def guild_pin(self):
+        if not self.on_travel_map() or self.at("旅行至此"):
+            return None
+        # 有雾或文字间距变宽时，整屏 OCR 会漏掉公会，改用实机字样定位。
+        pt = self.at("纪念碑公会",(100,210,634,1080),True) or match(
+            self.im,"guild_pin",(3,150,718,1110),.80)
+        if pt and 100 <= pt[0] <= 634 and 210 <= pt[1] <= 1080:
+            return pt[0]-35, pt[1]-48
+
+    def guild_travel(self):
+        if self.on_travel_map() and self.at("纪念碑公会",(80,660,650,1025)) and self.at("公会大厅"):
+            return self.at("旅行至此",(135,750,585,1170),True)
 
     def conversion(self):
         title = "".join(t for t,x,y in sorted(self.words,key=lambda a:a[2]) if 90<y<420)
         if (all(k in title for k in ("御夫座","贝奥武夫","强袭"))
                 and self.at("法术槽位") and not any(k in self.text for k in
-                    ("购买","解锁","消耗","支付","花费","不足"))):
+                    ("购买","解锁","消耗","支付","花费","不足","费用"))):
             return self.at("转换",(50,410,633,1085),True)
 
     def ready(self):

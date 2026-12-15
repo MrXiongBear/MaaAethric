@@ -7,7 +7,7 @@ from maa.tasker import Tasker
 
 from custom.engine import (PROJECT_ROOT, build_adb_controller, detect_adb_endpoint,
                            GracefulStopRequested, ocr_screen_items)
-from custom.raid_vision import Frame, match, raid_targets
+from custom.raid_vision import Frame, match, raid_targets, finish_class_change
 from custom.raid_map import RaidMap, Spot, retry_delay, map_edges
 from custom.state_manager import save_json_utf8_nobom, load_json_utf8
 from custom.supervisor import STALLED, pulse, finish, run_id, recovering
@@ -293,33 +293,31 @@ class Raid:
     def change_class(self):
         if not self.check_class():
             self.tap(self.menu().at("更换职业"),2.0)
-            for _ in range(12):
-                f = self.see()
-                if f.at("御夫座") or f.at("瓦尔哈拉",(148,0,570,155)):
-                    break
-                if not f.at("等级") or f.at("世界副本已完成") or not f.at("之路",(90,0,595,138)):
-                    raise Uncertain("未确认职业分类，未点击转换")
-                self.tap((666,72),1.4)
-            else:
-                raise Uncertain("没有找到驯兽师之路")
-            for _ in range(5):
-                f = self.see()
-                pt = f.class_card()
-                if pt:
-                    break
-                self.swipe((488,980),(488,320))
-            else:
-                raise Uncertain("没有找到御夫座-贝奥武夫 / 强袭者")
-            self.tap(pt)
+            self.tap(self.find_beowulf())
             f = self.wait(Frame.conversion, "未确认免费转换到目标职业")
             self.tap(f.conversion())
-            ok = self.wait(lambda s:s.at("职业更换成功") and s.at("继续"),"未确认职业更换成功",9)
-            self.tap(ok.at("继续",(70,650,675,1260),True),1)
-            self.see()
+            finish_class_change(self.wait,self.tap,"beowulf")
             self.back_to_world()
             if not self.check_class():
                 raise Uncertain("转换后职业复核失败")
         self.report("准备","已确认御夫座-贝奥武夫 / 强袭者")
+
+    def find_beowulf(self):
+        f = self.wait(Frame.class_page, "未确认职业分类，未点击转换")
+        if f.class_page()=="summoner":
+            arrow = f.class_arrow("beowulf")
+            if not arrow:
+                raise Uncertain("职业列表左上角未确认瓦尔哈拉")
+            self.report("准备","从召唤师之路向左切换至驯兽师之路")
+            self.tap(arrow,1.25)
+        for attempt in range(9):
+            f = self.wait(lambda s:s.class_page()=="beowulf", "未确认驯兽师职业分类")
+            pt = f.class_card()
+            if pt:
+                return pt
+            if attempt < 8:
+                self.swipe((488,980),(488,320))
+        raise Uncertain("职业列表没有找到御夫座-贝奥武夫 / 强袭者")
 
     @staticmethod
     def guild_entry(f):
@@ -332,14 +330,11 @@ class Raid:
         entry = self.guild_entry(self.last)
         if not entry:
             self.tap(self.last.at("地图",(590,1175,715,1265),True),.8)
-            f = self.wait(lambda s:not s.world() and s.at("纪念碑公会"),
-                          "大地图没有显示纪念碑公会，请靠近公会后启动")
-            x,y = f.at("纪念碑公会",(48,190,683,1080),True) or (0,0)
-            if y < 240:
-                raise Uncertain("公会图标在屏幕边缘，未执行旅行")
-            self.tap((x-25,y-37))
-            f = self.wait(lambda s:s.at("公会大厅") and s.at("旅行至此"),"未确认公会目的地")
-            self.tap(f.at("旅行至此",(135,750,585,1170),True),.9,1600)
+            f = self.wait(Frame.guild_pin, "大地图未定位到纪念碑公会，请靠近公会后启动")
+            self.report("公会",f"地图定位到纪念碑公会 {f.guild_pin()}，复核旅行目的地")
+            self.tap(f.guild_pin())
+            f = self.wait(Frame.guild_travel,"未确认公会目的地")
+            self.tap(f.guild_travel(),.9,1600)
             self.wait(self.guild_entry,"未抵达纪念碑公会",40)
             entry = self.guild_entry(self.last)
         self.tap(entry,1.2)
@@ -366,6 +361,17 @@ class Raid:
         self.save("guild_outside")
 
     def prepare(self):
+        # 上次停在地图/职业列表时先安全退回，再完整复核图层与职业。
+        f = self.see()
+        if f.class_continue():
+            self.tap(f.class_continue(),1.15)
+            f = self.see()
+        for _ in range(4):
+            if not (f.on_travel_map() or f.class_page() or
+                    (f.at("更换职业") and (f.at("主菜单") or f.at("更换法术")))):
+                break
+            self.close()
+            f = self.see()
         f = self.wait(lambda s:s.world() or s.hall_exit(allow_approach=True),
                       "请从麦若普斯地图或纪念碑公会大厅启动",8)
         if not f.world():
@@ -539,6 +545,6 @@ def run_raid(config, probe=False):
         bot.report("暂停",str(exc))
         if bot.last is not None:
             print("[本地副本] 现场 logs/smoke/raid/unknown.png · "+bot.last.text[:220])
-        if any(s in str(exc) for s in ("上限","未修改配装","复活","药水","状态文字","职业","免费","请从麦若普斯")):
+        if any(s in str(exc) for s in ("上限","未修改配装","复活","药水","状态文字","职业","免费","请从麦若普斯","请靠近公会")):
             return 1
         return STALLED

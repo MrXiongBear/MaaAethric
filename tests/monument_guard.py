@@ -27,6 +27,7 @@ def run_guard_tests(config):
         guard.ensure_summoner()
         events = [(e.x,e.y) for e in mock.events]
         assert len(events)==12 and all(x>605 and y<105 for x,y in events[:2]), events
+        assert events[5]==(665,72), events
         assert abs(events[6][0]-540)<25 and abs(events[7][1]-762)<20
         sequence("mon_world mon_menu mon_status mon_menu mon_world")
         guard.ensure_summoner()

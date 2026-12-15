@@ -7,7 +7,7 @@ from custom.engine import (PROJECT_ROOT, GracefulStopRequested, build_maa_engine
                            load_config, ocr_screen_items)
 from custom.local_raid import Raid, Uncertain, choose_turn
 from custom.mock_controller import MockScreenshotController
-from custom.raid_vision import Frame, raid_targets
+from custom.raid_vision import Frame, raid_targets, finish_class_change
 from custom.vision_utils import imread_utf8
 
 
@@ -35,6 +35,37 @@ def run_local_raid():
     assert frames["guild"].layer() is None
     assert bot.correct_class(frames["hpstatus"])
     assert frames["class_list"].class_card()
+    def previous(key):
+        im = imread_utf8(PROJECT_ROOT/"resource/samples/monument_class"/(key+".png"))
+        return Frame(im,ocr_screen_items(tasker,hub,im))
+    summoner, top = previous("mon_next"), previous("mon_list")
+    split = frames["beo_split"]
+    assert summoner.class_arrow("beowulf")== (55,72) and not summoner.class_card()
+    assert split.class_arrow("summoner")== (665,72) and split.class_card()[0]>390
+    assert not split.class_card("summoner") and not frames["class_detail"].class_page()
+    seq = iter([summoner,top,split])
+    events = []
+    def wait_page(test,*_):
+        f = next(seq)
+        assert test(f),f.words
+        return f
+    nav = Raid(config)
+    nav.wait,nav.report=wait_page,lambda *_:None
+    nav.tap=lambda pt,*_:events.append(pt)
+    nav.swipe=lambda start,end:events.append((start,end))
+    assert nav.find_beowulf()==split.class_card()
+    assert events==[(55,72),((488,980),(488,320))]
+    assert frames["class_stats"].class_continue() and not frames["guild"].class_continue()
+    seq=iter([previous("mon_chosen"),frames["beo_stats"],frames["class_list"]])
+    events.clear()
+    assert finish_class_change(wait_page,nav.tap,"beowulf")==frames["class_list"]
+    assert len(events)==2 and all(900<y<1050 for x,y in events)
+    guild=Frame(frames["map_dim"].im,[])
+    gx,gy=guild.guild_pin()
+    assert abs(gx-407)<8 and abs(gy-725)<8 and not guild.guild_travel()
+    assert frames["guild_detail"].guild_travel() and not frames["guild_detail"].guild_pin()
+    assert not frames["guild"].guild_pin() and not frames["beo_split"].guild_pin()
+    print("  [实机回放] 左右切换、下滑、强袭者换行、动画继续、公会地图漏字和旅行详情通过")
     detail = frames["class_detail"]
     assert not detail.conversion()
     offer = extra(detail, ("转换", 340, 773))
