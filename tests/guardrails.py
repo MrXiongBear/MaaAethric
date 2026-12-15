@@ -16,6 +16,9 @@ from custom.overworld import (
     PIN_CLICK_Y_MAX,
     daily_slot_remaining,
     match_map_template,
+    match_drawer_target,
+    MAP_MATCH_THRESHOLD,
+    TravelToMonumentAct,
     scale_click_offset,
 )
 from custom.runtime import (
@@ -298,6 +301,25 @@ def run_test_004(config: dict[str, Any]) -> bool:
         f"索尔={thor['click_offset']}、瓦肯={vulcan['click_offset']}；偏移等比缩放 1.0/0.5/1.5/0.75 全对；"
         f"多尺度匹配器在 1.0 与 0.5 合成图上均 >=0.97 且尺度判定正确 [PASS]"
     )
+
+    # 12/15 19:24:52 实机失败帧，旧逻辑在 (480,1000) 下了错误的图钉。
+    from unittest.mock import Mock
+    sample = imread_utf8(PROJECT_ROOT / "resource/samples/vulcan_zoom_1215.png")
+    folder = PROJECT_ROOT / "resource/image"
+    target = imread_utf8(folder / vulcan["template"])
+    score, loc, zoom = match_drawer_target(sample,target)
+    assert score >= MAP_MATCH_THRESHOLD and abs(zoom-1.18) < .01, (score,loc,zoom)
+    travel_hub = Mock(templates_dir=folder)
+    travel_hub.session.is_live = False
+    travel_hub.should_stop.return_value = False
+    travel_hub.sleep.return_value = False
+    action, ctrl = TravelToMonumentAct(travel_hub), Mock()
+    ctrl.post_screencap().wait().get.return_value = sample
+    action._click_pin_after_drawer_jump(None, ctrl, "索尔纪念碑", None, tpl_img)
+    ctrl.post_click.assert_not_called()
+    action._click_pin_after_drawer_jump(None, ctrl, "瓦肯纪念碑", None, target)
+    ctrl.post_click.assert_called_once_with(374,703)
+    print(f"  [实机回放] 瓦肯缩放 {zoom:.3f}，匹配 {score:.3f}，定位门前，错碑不点 [PASS]")
 
     # [4] ITEM-3 提速4：石台连清队列（同台多怪逐只出队，清空后整台出队）
     nav = FloorNavigator()

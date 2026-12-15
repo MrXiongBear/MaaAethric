@@ -35,7 +35,7 @@ BASE_DIR = GUI_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 STATIC_DIR = GUI_DIR / "static"
 STATE_DIR = BASE_DIR / "state"
 LOGS_DIR = BASE_DIR / "logs"
@@ -513,7 +513,7 @@ def find_app_window_pid(needle: str = "") -> Optional[int]:
     """
     if os.name != "nt":
         return None
-    needle = needle or os.environ.get("MAA_GUI_WINDOW_NEEDLE", "").strip() or "MaaAethric"
+    needle = needle or os.environ.get("MAA_GUI_WINDOW_NEEDLE", "").strip() or f"MaaAethric v{APP_VERSION}"
     user32 = ctypes.windll.user32
     found: list[int] = []
     enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -974,8 +974,9 @@ class Handler(BaseHTTPRequestHandler):
                     argv.extend(["--run-plan", json.dumps(plan, ensure_ascii=False, separators=(",",":"))])
                     prefs = STATE_DIR / "run_preferences.json"
                     plans = read_json(prefs,{})
-                    plans[mode_id] = plan
-                    write_json_atomic(prefs,plans)
+                    if not payload.get("temporary"):
+                        plans[mode_id] = plan
+                        write_json_atomic(prefs,plans)
                 if mode_id == "local_raid" and payload.get("redline") is True:
                     argv.append("--allow-redline-defeat")
                 self._json({"ok": True, **_RUNNER.start(argv, "bot")})
@@ -1165,6 +1166,44 @@ def watchdog_loop() -> None:
             return
 
 
+def retire_idle_window(lock):
+    """仅关闭上次启动的同一桌面程序。正在运行的任务留给原窗口管理。"""
+    old = lock.get("version")
+    if os.name != "nt" or not old or old == app_version():
+        return False
+    try:
+        url = f"http://127.0.0.1:{int(lock['port'])}/api/status"
+        with urllib.request.urlopen(url,timeout=2) as resp:
+            status = json.load(resp)
+        server = status["server"]
+        if (status["version"] != old or server["pid"] != lock["pid"]
+                or status["runner"]["running"] is not False or server["browser"] != "edge-app"
+                or not server["window_pid"]):
+            return False
+        user = ctypes.windll.user32
+        matches = []
+        @ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
+        def visit(hwnd,_):
+            pid = wintypes.DWORD()
+            user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+            if user.IsWindowVisible(hwnd) and pid.value==server["window_pid"]:
+                title = ctypes.create_unicode_buffer(256)
+                user.GetWindowTextW(hwnd,title,256)
+                if title.value in [f"MaaAethric v{old}"+s for s in (""," · 参数设置"," · 关于")]:
+                    matches.append(hwnd)
+            return True
+        user.EnumWindows(visit,0)
+        if len(matches)!=1 or not user.PostMessageW(matches[0],0x10,0,0):
+            return False
+        for _ in range(64):
+            if not _LOCK_PATH.exists():
+                return True
+            time.sleep(.25)
+    except (OSError,ValueError,KeyError,TypeError):
+        pass
+    return False
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     global _RUNNER, _HTTPD, _WATCHDOG_ENABLED, _PORT
     ap = argparse.ArgumentParser(description="MaaAethric 桌面 GUI 后端")
@@ -1183,7 +1222,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         lock = read_json(_LOCK_PATH, {})
         pid = int(lock.get("pid") or 0)
         port = int(lock.get("port") or 0)
-        if pid and pid != os.getpid() and pid_alive(pid) and port and instance_alive(port):
+        if (pid and pid != os.getpid() and pid_alive(pid) and port and instance_alive(port)
+                and (args.no_browser or not retire_idle_window(lock))):
             append_log("gui", f"[GUI] 已有一个 GUI 在运行（pid={pid} http://127.0.0.1:{port}），切换到那个窗口。")
             url = f"http://127.0.0.1:{port}/"
             if args.no_browser:

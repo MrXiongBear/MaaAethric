@@ -187,6 +187,11 @@ def validate_plan(mode, plan):
             raise ValueError("自动关闭设置无效")
         options["shutdown"] = bool(plan["shutdown"] and limit)
     if mode["mode_id"] == LOCAL_RAID:
+        if "duration_minutes" in plan:
+            minutes = plan["duration_minutes"]
+            if type(minutes) is not int or not 0 <= minutes <= 1440:
+                raise ValueError("本次时限请填写 0 至 1440 分钟")
+            options["duration_minutes"] = minutes
         if not 0 <= limit <= 60 or set(plan) != {"limit", *options}:
             raise ValueError("本地副本请填写 0 至 60 场，0 表示持续巡查")
         return {"limit":limit, **options}

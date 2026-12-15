@@ -98,6 +98,15 @@ class Frame:
                     and self.at("物品",(430,1175,578,1265)) and "地图选项" not in self.text
                     and "主菜单" not in self.text and match(self.im,"layers",(564,630,719,1100)))
 
+    def notice_map(self):
+        # 顶栏可能把城名完全挡住。必须同时有底栏、地图图层和聊天/图鉴栏。
+        return bool(self.at("世界副本已完成",(0,0,365,118)) and
+                    self.at("地图",(590,1175,715,1265),True) and
+                    self.at("物品",(430,1175,578,1265),True) and
+                    (self.at("图鉴",(5,240,124,409)) or self.at("星光树",(5,360,122,530))) and
+                    match(self.im,"layers",(564,630,719,1100)) and
+                    not any(self.at(k) for k in ("主菜单","地图选项","本地副本活动","回到地图","更换职业")))
+
     def hall_exit(self, allow_approach=False):
         # 角色离出口稍远时，下方回图按钮持续半透明，此时左上角仍能离开。
         pt = self.at("回到地图", (60,550,623,1136), True)
@@ -216,6 +225,24 @@ class Frame:
                 n = re.sub(r"[,，.]", "", t)
                 if n.isdigit() and n.isascii() and 1 < int(n) < 1000000:
                     return int(n)
+
+    def refine_status(self, read):
+        """对同一帧只放大玩家状态列，不把敌方、战报和生命值数字并进来。"""
+        crop = cv2.resize(self.im[260:686,220:460], (720,1280))
+        for text,(x,y,w,h),score in read(crop):
+            u,v = 220+(x+w//2)//3, 260+round((y+h//2)*426/1280)
+            if score >= .53 and 246 <= u <= 402 and 275 <= v <= 680:
+                self.words.append((compact(text),u,v))
+        self.text = "|".join(t for t,_,_ in self.words)
+
+    def boss_health(self):
+        for text,x,y in self.words:
+            if 195<x<525 and 66<y<132:
+                pair = re.fullmatch(r"([0-9,，]+)/([0-9,，]+)",text)
+                if pair:
+                    a,b = (int(re.sub("[,，]","",n) or 0) for n in pair.groups())
+                    if 0 < a <= b:
+                        return a,b
 
     def damage(self, statuses):
         # 只认左侧玩家状态列。排除右上战报、右侧怪物和下方法术快捷栏。

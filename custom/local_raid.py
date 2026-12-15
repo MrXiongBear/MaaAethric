@@ -12,6 +12,7 @@ from custom.raid_map import RaidMap, Spot, retry_delay, map_edges
 from custom.state_manager import save_json_utf8_nobom, load_json_utf8
 from custom.supervisor import STALLED, pulse, finish, run_id, recovering
 from custom.vision_utils import imwrite_utf8
+from custom.monument_guard import banner_action
 
 
 class Uncertain(RuntimeError):
@@ -56,7 +57,8 @@ class Raid:
         self.redline_used = False
         self.map = RaidMap()
         self.selected = None
-        self.data = dict(fights=0, wins=0, losses=0, potions=0, turn=0, hp=None, target="",
+        self.manage_notices = False
+        self.data = dict(fights=0, wins=0, losses=0, potions=0, turn=0, hp=None, target="", records={},
                          phase="准备", message="", started=time.time(), run_id=run_id())
         if recovering():
             prev = load_json_utf8(PROJECT_ROOT / "state/local_raid.json", {})
@@ -65,6 +67,11 @@ class Raid:
                 self.redline_used = bool(prev["losses"] or prev.get("redline_used"))
                 if not self.unlimited:
                     self.deadline -= max(0, time.time()-prev["started"])
+
+        minutes = config.get("run_plan",{}).get("duration_minutes",0)
+        if minutes:
+            elapsed = max(0,time.time()-self.data["started"])
+            self.deadline = min(self.deadline, time.monotonic()+minutes*60-elapsed)
 
     def connect(self):
         self.check()
@@ -110,10 +117,39 @@ class Raid:
             raise Uncertain("需要 720×1280 竖屏")
         return img
 
-    def see(self):
+    def read_frame(self):
         img = self.grab()
-        self.last = Frame(img, ocr_screen_items(self.tasker,self,img))
+        read = lambda im: ocr_screen_items(self.tasker,self,im)
+        self.last = Frame(img, read(img))
+        if self.last.ready() and self.last.damage(self.mode["damage_statuses"]) in ("","状态栏不明"):
+            self.last.refine_status(read)
         return self.last
+
+    def see(self):
+        f = self.read_frame()
+        if not self.manage_notices or not f.at("世界副本已完成",(0,0,365,118)):
+            return f
+        if not f.notice_map():
+            if f.world():
+                raise Uncertain("世界副本通知遮挡，未确认安全的地图操作区")
+            return f
+        previous = None
+        for _ in range(12):
+            action = banner_action(f)
+            signature = tuple(sorted(t for t,x,y in f.words if y<166))
+            if not action or previous == signature or not f.notice_map():
+                raise Uncertain("世界副本通知未确认翻页，停止重复点击")
+            previous = signature
+            label,pt = action
+            self.report("通知","处理世界副本奖励 · "+label)
+            self.tap(pt,.9)
+            f = self.read_frame()
+            if not f.at("世界副本已完成",(0,0,365,118)):
+                self.sleep(.25)
+                f = self.read_frame()
+                if not f.at("世界副本已完成",(0,0,365,118)):
+                    return f
+        raise Uncertain("世界副本通知过多，暂停操作")
 
     def wait(self, predicate, why, timeout=5):
         end = time.monotonic()+timeout
@@ -160,8 +196,14 @@ class Raid:
                 pt = bag.potion()
             if not pt or bag.ready():
                 raise Uncertain("未同时确认小魔力药水名称与蓝瓶图标")
-        self.tap(pt,.18)
         self.data["potions"] += 1
+        self.checkpoint()
+        self.tap(pt,.18)
+
+    def checkpoint(self):
+        if run_id() or self.manage_notices:
+            self.data["redline_used"] = self.redline_used
+            save_json_utf8_nobom(PROJECT_ROOT / "state/local_raid.json", self.data)
 
     def cast(self, f, skill):
         if skill in ("堡垒","欧坦尼护盾"):
@@ -191,6 +233,9 @@ class Raid:
             self.close()
         self.wait(Frame.world,"未确认返回麦若普斯",10)
         self.data["wins" if result=="胜利" else "losses"] += 1
+        rec = self.data["records"].setdefault(self.data["target"],dict(wins=0,losses=0))
+        rec["wins" if result=="胜利" else "losses"] += 1
+        self.data["in_fight"] = False
         if result == "战败":
             self.redline_used = True
             self.map.respawn(self.last.im)
@@ -200,7 +245,8 @@ class Raid:
     def fight(self, resume=False):
         used = set(self.data.get("skills", ())) if resume else set()
         if not resume:
-            self.data.update(fights=self.data["fights"]+1,turn=0,hp=None,skills=[])
+            self.data.update(fights=self.data["fights"]+1,turn=0,hp=None,skills=[],
+                             unchanged=0,last_skip=None,in_fight=True)
             self.report("进场", self.data["target"])
         # 最后一次出招后仍须接收结算，不能额外出招。
         for turn in range(self.data["turn"]+1,self.mode["max_turns"]+2):
@@ -219,7 +265,17 @@ class Raid:
                 if action=="停机":
                     raise Uncertain(reason+"，请保持状态文字展开")
             hp = f.number(699)
-            self.data.update(turn=turn,hp=hp)
+            self.data.update(turn=turn,hp=hp,ward=f.number(754),in_fight=True)
+            if action=="小魔力药水":
+                health = f.boss_health()
+                signature = [reason,hp,f.number(726),health[0] if health else None]
+                unchanged = health is not None and self.data.get("last_skip")==signature
+                self.data["unchanged"] = self.data.get("unchanged",0)+1 if unchanged else 0
+                if self.data["unchanged"]>=4:
+                    raise Uncertain("连续四次用药后双方血量、魔力及状态均未变，停止消耗药水")
+                self.data["last_skip"] = signature
+            else:
+                self.data.update(unchanged=0,last_skip=None)
             self.report("战斗", f"第 {turn} 回合 · 血量 {hp or '待确认'} · {reason} · {action}")
             if hp == 1:
                 self.redline_used = True
@@ -233,9 +289,7 @@ class Raid:
                 used.add(action)
                 self.data["skills"] = sorted(used)
             # 保留已消耗药水、已施放技能和本次压血保护，避免重启后重放。
-            if run_id():
-                self.data["redline_used"] = self.redline_used
-                save_json_utf8_nobom(PROJECT_ROOT / "state/local_raid.json", self.data)
+            self.checkpoint()
             # 动画完成前不可重复点击。回合必须从亮到暗或出现结算。
             end = time.monotonic()+3
             while time.monotonic()<end:
@@ -401,11 +455,14 @@ class Raid:
         self.map.focus = spot
         self.data["retry_at"] = time.time()+max(0,spot.until-time.monotonic())
         when = time.strftime("%H:%M:%S",time.localtime(self.data["retry_at"]))
+        record = self.data["records"].setdefault(spot.name,dict(wins=0,losses=0))
+        record["retry_at"] = self.data["retry_at"]
         self.report("等待冷却",f"已巡查周边 · {spot.name} 预计 {when} 再查")
         pulse("等待副本冷却", max(0,spot.until-time.monotonic()))
         self.sleep(max(0,spot.until-time.monotonic()))
         self.check()
         self.data.pop("retry_at",None)
+        record.pop("retry_at",None)
         self.wait(Frame.world,"等待结束后未确认麦若普斯地图")
         self.map.spots.remove(spot)
         return True
@@ -496,6 +553,29 @@ class Raid:
         return "本轮公会周边巡查结束"
 
 
+def same_battle(previous, frame):
+    target = previous.get("target","")
+    return bool(target and target!="本地副本" and frame.at(target,(0,115,332,211),True)
+                and previous.get("in_fight",True)
+                and previous.get("fights",0)==previous.get("wins",0)+previous.get("losses",0)+1)
+
+
+def resume_local(bot, previous, frame):
+    """普通启动也允许接管本工具刚暂停的同一私人副本，不接管陌生战斗。"""
+    target = previous.get("target","")
+    if not (frame.ready() and same_battle(previous, frame) and
+            previous.get("phase") in ("暂停","战斗","进场","停止") and
+            0 <= time.time()-previous.get("updated",0) <= 7200 and
+            previous.get("turn",0)>0):
+        raise Uncertain("当前战斗未能核对上次本地副本记录，请从麦若普斯地图启动")
+    bot.data.update(fights=1,target=target,turn=previous["turn"],hp=previous.get("hp"),
+                    unchanged=previous.get("unchanged",0),last_skip=previous.get("last_skip"),
+                    skills=previous.get("skills",[]),in_fight=True,potions=previous.get("potions",0))
+    bot.redline_used = bool(previous.get("redline_used"))
+    bot.report("战斗",f"续打 {target}，保留回合、用药和压血保护")
+    return bot.fight(resume=True)
+
+
 def run_raid(config, probe=False):
     bot = Raid(config)
     try:
@@ -505,12 +585,23 @@ def run_raid(config, probe=False):
             bot.save("probe")
             print(f"[本地副本] 地图={f.world()} 战斗={f.ready()} 本地副本={bool(f.enter())}")
             return 0
+        bot.manage_notices = True
+        if not recovering():
+            prev = load_json_utf8(PROJECT_ROOT / "state/local_raid.json",{})
+            frame = bot.see()
+            if frame.ready():
+                resume_local(bot,prev,frame)
+                if bot.mode["max_fights"] == 1:
+                    finish("本地副本场数已完成")
+                    return 0
         if recovering() and bot.data["fights"]:
             f = bot.wait(lambda s: s.ready() or s.outcome() or s.world() or s.hall_exit(True),
                          "重启后未确认游戏画面", 35)
             if f.ready() or f.outcome():
-                if bot.data["wins"]+bot.data["losses"] >= bot.data["fights"]:
-                    raise Uncertain("重启后无法核对正在进行的副本")
+                if (not bot.data.get("in_fight") or
+                        bot.data["wins"]+bot.data["losses"]+1 != bot.data["fights"] or
+                        (f.ready() and not same_battle(bot.data, f))):
+                    raise Uncertain("重启后无法核对正在进行的副本，请从麦若普斯地图启动")
                 bot.fight(resume=True)
             if not bot.unlimited and bot.data["fights"] >= bot.mode["max_fights"]:
                 if bot.data["wins"]+bot.data["losses"] >= bot.data["fights"]:

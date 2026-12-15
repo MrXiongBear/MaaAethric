@@ -233,5 +233,7 @@ def run_local_raid():
     queue = iter([frames["cd2"]])
     assert bot.wait_for_retry() and 750 < delays[0] <= 780
     assert bot.map.focus and not bot.map.blocked(west)
+    assert bot.data["records"][bot.map.focus.name] == dict(wins=0,losses=0)
+    assert "retry_at" not in bot.data
     print("  [冷却] 七次复查仅一次开详情，移动识别、同名异怪、等待到期通过")
     print(f"  [本地副本] {len(frames)} 帧回放、胜负结算、停机与药水上限通过 [PASS]")

@@ -329,7 +329,10 @@ function showMode() {
     $('#raid-target').textContent = data.target || '纪念碑公会周边';
     $('#raid-count').textContent = (live ? '已进场 ' + (data.fights || 0) + ' · ' : '') +
       ($('#raid-limit').valueAsNumber === 0 ? '持续巡查' : '0 不限');
-    $('#raid-hero').textContent = data.turn ? '第 ' + data.turn + ' 回合 · 血量 ' + (data.hp ?? '未知') : '';
+    const record = data.records?.[data.target];
+    const targetStats = record ? ' · 同名 ' + record.wins + ' 胜 ' + record.losses + ' 败' : '';
+    $('#raid-hero').textContent = (data.turn ? '第 ' + data.turn + ' 回合 · 血量 ' + (data.hp ?? '未知') +
+      (data.ward ? ' · 护盾 ' + data.ward : '') : '') + targetStats;
     $('#raid-note').textContent = data.message || '自动显示副本、检查职业并绑定公会复活点。';
   }
   syncAutomation();

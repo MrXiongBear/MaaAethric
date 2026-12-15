@@ -1,0 +1,89 @@
+"""本地副本实机停机回放，所有操作留在内存。"""
+import time
+from unittest.mock import Mock
+from custom.engine import PROJECT_ROOT, load_config, build_maa_engine, ocr_screen_items
+from custom.mock_controller import MockScreenshotController
+from custom.local_raid import Raid, Frame, Uncertain, choose_turn, resume_local
+from custom.modes import apply_plan
+from custom.vision_utils import imread_utf8
+
+
+def run_raid_guard():
+    conf = load_config("local_raid")
+    for bad_minutes in (-1, True, 1441):
+        try:
+            apply_plan(conf, dict(limit=0,duration_minutes=bad_minutes))
+            raise AssertionError("无效时限未拒绝")
+        except ValueError:
+            pass
+    apply_plan(conf, dict(limit=0,duration_minutes=120))
+    bot = Raid(conf)
+    assert 7190 < bot.deadline-time.monotonic() <= 7200
+    _,_,tasker,hub=build_maa_engine(load_config("event_monument_12f"),MockScreenshotController())
+    def read(im):
+        return ocr_screen_items(tasker,hub,im)
+    def shot(name):
+        a=imread_utf8(PROJECT_ROOT/"resource/samples"/(name+".png"))
+        return Frame(a,read(a))
+    f = shot("local_raid/no_ward")
+    mode=conf["mode"]
+    assert f.ready() and f.number(699)==552 and f.boss_health()==(3591394,6564960)
+    f.refine_status(read)
+    assert choose_turn(f,mode,{"欧坦尼护盾"},False)[0]=="欧坦尼护盾"
+    assert choose_turn(f,mode,{"狂暴"},False)[1]=="低血保护"
+    wet = shot("local_raid/wilt552")
+    wet.refine_status(read)
+    assert choose_turn(wet,mode,set(),False)==("小魔力药水","枯萎")
+    bot.fight=Mock(return_value="胜利")
+    bot.report=Mock()
+    last=dict(target="南瓜头-无头骑士",turn=11,phase="暂停",updated=time.time(),potions=5,fights=1)
+    for bad in [dict(last,target="斯芬克斯"),dict(last,updated=0),dict(last,wins=1),dict(last,in_fight=False)]:
+        try:
+            resume_local(bot,bad,f)
+            raise AssertionError("误接管")
+        except Uncertain:
+            assert not bot.fight.called
+    assert resume_local(bot,last,f)=="胜利" and bot.data["potions"]==5 and bot.data["turn"]==11
+    print("[PASS] 552 血状态文字拆散、枯萎与掉盾区分、按名称确认副本续打、用药和时限保护")
+    notice=shot("local_raid/notice")
+    second=shot("monument_class/banner_close")
+    world=shot("local_raid/guild")
+    assert notice.notice_map() and not notice.world()
+    assert not f.notice_map()
+    bot.read_frame=Mock(side_effect=[notice,second,world,world])
+    bot.tap=Mock()
+    bot.sleep=Mock()
+    bot.manage_notices=True
+    assert bot.see().world() and bot.tap.call_count==2
+    assert all(c.args[0][0]>600 and c.args[0][1]<105 for c in bot.tap.call_args_list)
+    bot.read_frame=Mock(side_effect=[notice,notice])
+    bot.tap.reset_mock()
+    try:
+        bot.see()
+        raise AssertionError("重复点击")
+    except Uncertain:
+        assert bot.tap.call_count==1
+    print("[PASS] 顶部奖励翻页、移除、回图和重复帧保护")
+    # 模拟连续同一帧，确认在第五次用药之前停下。读不到敌方血量时仍有总量上限。
+    import numpy as np
+    guard = Raid(conf)
+    guard.report = guard.save = guard.sleep = guard.checkpoint = Mock()
+    guard.tap = Mock()
+    guard.grab = Mock(return_value=np.zeros_like(f.im))
+    turn = Mock()
+    turn.outcome.return_value = None
+    turn.damage.return_value = "流血"
+    turn.number.side_effect = {699:1,726:1200,754:80000}.get
+    turn.potion.return_value = (225,862)
+    guard.wait = Mock(return_value=turn)
+    for initial, health, taps, reason in ((0,(6789,10000),4,"连续四次"), (99,None,1,"药水使用上限")):
+        guard.tap.reset_mock()
+        guard.data["potions"] = initial
+        turn.boss_health.return_value = health
+        try:
+            guard.fight()
+            raise AssertionError("用药保护未生效")
+        except Uncertain as exc:
+            assert reason in str(exc), exc
+        assert guard.data["potions"] == initial+taps and guard.tap.call_count == taps
+    print("[PASS] 四次无进展停止消耗，漏读怪物血量时仍限 100 瓶")

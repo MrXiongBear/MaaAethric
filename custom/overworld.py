@@ -154,6 +154,27 @@ def match_map_template(
     return best_score, best_loc, best_scale
 
 
+def match_drawer_target(image: np.ndarray, template: np.ndarray):
+    """只在抽屉已定位时补查非整档缩放。缩略图用于估计，原图负责验收。"""
+    hit = match_map_template(image, template, scales=(1.0,))
+    if hit[0] >= MAP_MATCH_THRESHOLD:
+        return hit
+    hit = max(hit, match_map_template(image, template, scales=MAP_MATCH_SCALES[1:] +
+                                      (0.4, 0.6, 2.0, 2.5, 3.0, 4.0)))
+    if hit[0] >= MAP_MATCH_THRESHOLD:
+        return hit
+    small = cv2.resize(image, None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA)
+    # 每一档直接从原模板缩小，避免小字二次插值后左右漂移。
+    _, (x, y), rough = match_map_template(small, template, tuple(i/400 for i in range(40,161,2)))
+    zoom = 4 * rough
+    x0, y0 = max(0, x*4-32), max(0, y*4-32)
+    h,w = template.shape[:2]
+    region = image[y0:y*4+round(h*zoom)+32, x0:x*4+round(w*zoom)+32]
+    score, (dx,dy), scale = match_map_template(region, template,
+                                               tuple(zoom+i/400 for i in range(-8,9)))
+    return max(hit, (score, (x0+dx, y0+dy), scale))
+
+
 # 世界地图模板名与实机校准的点击偏移、黄金视窗范围、末段微调步进及地图拖拽方向提示
 MONUMENT_MAP_META: dict[str, dict[str, Any]] = {
     "瓦肯纪念碑": {
@@ -623,6 +644,8 @@ class TravelToMonumentAct(CustomAction):
         """用左侧地点抽屉直接跳到目标纪念碑（009 主路径）；冷却未到或找不到行则回落。"""
         meta = MONUMENT_MAP_META[monument_name]
         row = self._find_drawer_row(context, ctrl, meta["short_kw"])
+        if self.hub.should_stop():
+            return False
         if row is None:
             print(f"[Drawer] 未在抽屉里找到 {monument_name} 行，回落地图模板搜索")
             ctrl.post_click(*DRAWER_CLOSE_PT).wait()
@@ -686,9 +709,7 @@ class TravelToMonumentAct(CustomAction):
         if tpl is not None:
             img = ensure_720p(ctrl.post_screencap().wait().get())
             last_shot = img
-            score, loc, hit_scale = match_map_template(
-                img, tpl, scales=MAP_MATCH_SCALES + (0.4, 0.5, 0.6, 2.0, 2.5, 3.0, 4.0)
-            )
+            score, loc, hit_scale = match_drawer_target(img, tpl)
             if self.hub.session.is_live:
                 imwrite_utf8(self.hub.project_root / "logs" / "smoke" / f"live_map_{meta['template']}", img)
             if score >= MAP_MATCH_THRESHOLD:
@@ -714,7 +735,9 @@ class TravelToMonumentAct(CustomAction):
                         return False, last_shot
                     img = ensure_720p(ctrl.post_screencap().wait().get())
                     last_shot = img
-                    score, loc, hit_scale = match_map_template(img, tpl)
+                    score, loc, hit_scale = match_drawer_target(img, tpl)
+                    if score < MAP_MATCH_THRESHOLD:
+                        return False, last_shot
                     dx, dy = scale_click_offset(meta.get("click_offset") or (0, 0), hit_scale)
                     cx = max(45, min(680, loc[0] + dx))
                     cy = max(120, min(PIN_LEFT_ZONE_Y_MAX, loc[1] + dy))
@@ -728,6 +751,15 @@ class TravelToMonumentAct(CustomAction):
                     f"scale={hit_scale:.2f} @ {loc} + 偏移 ({dx},{dy}) -> 落点 ({cx},{cy})"
                 )
                 candidates.append((cx, cy))
+                for offset in meta.get("candidate_offsets", [])[1:]:
+                    ox, oy = scale_click_offset(offset, hit_scale)
+                    pt = loc[0] + ox, loc[1] + oy
+                    if not (45 <= pt[0] <= 680 and 120 <= pt[1] <= PIN_LEFT_ZONE_Y_MAX):
+                        continue
+                    if safe_rect and not (sx1 <= pt[0] <= sx2 and sy1 <= pt[1] <= sy2):
+                        continue
+                    if pt not in candidates and not pin_hits_bottom_button(*pt):
+                        candidates.append(pt)
             else:
                 # 诊断：看看这一屏是不是别的碑（抽屉列表惯性滑走会导致跳错碑）
                 for other_name, other_meta in MONUMENT_MAP_META.items():
@@ -747,16 +779,7 @@ class TravelToMonumentAct(CustomAction):
                         last_shot = img
                         return False, last_shot
                 print(f"[Drawer] 跳转后未匹配到 {monument_name}（best={score:.3f}）")
-        candidates += [
-            (480, 1000),
-            (480, 900),
-            (360, 1000),
-            (560, 950),
-            (240, 1000),
-            (600, 1040),
-            (300, 900),
-            (480, 1080),
-        ]
+        # 任意空地也会弹「旅行至此」。未定位目标时交回抽屉重试，不能据此出发。
         for (x, y) in candidates:
             if self.hub.should_stop():
                 return False, last_shot
