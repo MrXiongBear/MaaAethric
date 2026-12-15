@@ -38,7 +38,7 @@ from custom.engine import (
     recover_to_clean_overworld,
     run_task_interruptible,
 )
-from custom.modes import DEFAULT_MODE, list_modes, load_mode
+from custom.modes import DEFAULT_MODE, LOCAL_RAID, list_modes, load_mode
 from custom.monument_entry import CARD_SELECT_RETRY_OFFSET_PX
 from custom.runtime import RuntimeHub
 from custom.screen_state import exit_monument_room_or_abort, is_wrong_monument_mode
@@ -654,6 +654,9 @@ def main() -> int:
         action="store_true",
         help="运行桌面 GUI 薄壳自检（HTTP 接口 / 配置隔离 / 子进程启停 / 关窗无心跳自动清理）",
     )
+    parser.add_argument("--test-raid", action="store_true", help="离线回放本地副本")
+    parser.add_argument("--allow-redline-defeat", action="store_true",
+                        help="本地副本允许一次压血战败，复活后换目标")
     parser.add_argument("--test-all", action="store_true", help="依次运行全部单模块单元测试")
     parser.add_argument("--one-round", action="store_true", help="实机只跑一轮，切换到第 2 轮时停止")
     parser.add_argument("--probe-live", action="store_true", help="连接实机 MuMu 12 探测分辨率与实时画面自检")
@@ -707,6 +710,9 @@ def main() -> int:
         for mid in list_modes(BASE_DIR):
             try:
                 m = load_mode(BASE_DIR, mid)
+                if mid == LOCAL_RAID:
+                    print(f"  - {mid}: {m['display_name']}（纪念碑公会周边）")
+                    continue
                 print(f"  - {mid}: {m.get('display_name', '')} 层数={m.get('expected_floors')}")
             except Exception as exc:  # noqa: BLE001
                 print(f"  - {mid}: 配置有误 -> {exc}")
@@ -718,13 +724,27 @@ def main() -> int:
         return 2
 
     from tests.runner import run_selected
-    ran_any_test = run_selected(args, config)
+    raid = config["mode_id"] == LOCAL_RAID
+    if args.allow_redline_defeat:
+        if not raid:
+            return 2
+        config["mode"]["allow_redline_defeat"] = True
+    if raid and (args.open_once or args.clear_once or args.reset_state or args.one_round):
+        print("本地副本不接受纪念碑专用指令。")
+        return 2
+    ran_any_test = run_selected(args, load_config(DEFAULT_MODE) if raid else config)
     if args.probe_live:
+        if raid:
+            from custom.local_raid import run_raid
+            return run_raid(config, probe=True)
         run_probe_live(config)
         ran_any_test = True
 
     if ran_any_test:
         return 0
+    if raid:
+        from custom.local_raid import run_raid
+        return run_raid(config)
 
     try:
         if args.clear_once:

@@ -20,6 +20,7 @@ from typing import Any, Optional
 
 # 默认模式：直接双击 start.cmd 等价于 --mode event_monument_12f
 DEFAULT_MODE: str = "event_monument_12f"
+LOCAL_RAID = "local_raid"
 
 MODES_DIRNAME: str = "modes"
 USER_OVERRIDE_FILENAME: str = "user.json"
@@ -68,6 +69,26 @@ def load_mode(base_dir: Path | str, mode_id: Optional[str] = None) -> dict[str, 
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f"模式文件解析失败 {path}: {exc}") from exc
 
+    if want == LOCAL_RAID:
+        if data.get("mode_id") != want or not data.get("display_name"):
+            raise ValueError("本地副本模式标识不匹配")
+        for key, limit in (("max_fights", 60), ("max_minutes", 180), ("max_turns", 500),
+                           ("max_defeats", 5), ("max_potions", 500)):
+            if type(data.get(key)) is not int or not 1 <= data[key] <= limit:
+                raise ValueError(f"本地副本 {key} 超出范围")
+        if type(data.get("allow_redline_defeat")) is not bool:
+            raise ValueError("本地副本压血开关配置有误")
+        route = data.get("patrol")
+        if not isinstance(route, list) or not 1 <= len(route) <= 36 or not all(
+            isinstance(pt, list) and len(pt) == 2 and all(type(v) is int for v in pt)
+            and 65 <= pt[0] <= 640 and 230 <= pt[1] <= 1040 for pt in route
+        ):
+            raise ValueError("本地副本巡查路线超出地图范围")
+        statuses = data.get("damage_statuses")
+        if (not isinstance(statuses, list) or not all(isinstance(s, str) and s for s in statuses)
+                or not {"流血", "中毒"}.issubset(statuses)):
+            raise ValueError("本地副本缺少流血或中毒保护")
+        return data
     missing = [k for k in REQUIRED_KEYS if k not in data]
     if missing:
         raise ValueError(f"模式文件 {path.name} 缺少必填键: {missing}（需要 {list(REQUIRED_KEYS)}）")
@@ -130,6 +151,9 @@ def apply_mode(
     user = load_user_override(base_dir)
     chosen = mode_id or user.get("mode_id") or config.get("mode_id") or DEFAULT_MODE
     mode = load_mode(base_dir, chosen)
+    if chosen == LOCAL_RAID:
+        return {"adb": _deep_merge(config.get("adb", {}), user.get("adb", {})),
+                "mode_id": chosen, "mode": mode}
 
     merged = _deep_merge(config, {})
     mon = dict(merged.get("monument") or {})
@@ -150,6 +174,8 @@ def apply_mode(
 def describe_mode(config: dict[str, Any]) -> str:
     """一行模式摘要，启动横幅与报告都用它。"""
     mode = config.get("mode") or {}
+    if mode.get("mode_id") == LOCAL_RAID:
+        return mode["display_name"]
     return (
         f"{mode.get('mode_id', DEFAULT_MODE)}（{mode.get('display_name', '')}）"
         f" 层数={mode.get('expected_floors')} 进门卡={mode.get('entry_card')} "

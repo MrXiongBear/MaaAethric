@@ -1,0 +1,415 @@
+"""本地副本专用调度。只复用连接、OCR 和停机文件，不创建纪念碑 StateManager。"""
+import time
+from types import SimpleNamespace
+from maa.define import LoggingLevelEnum
+from maa.resource import Resource
+from maa.tasker import Tasker
+
+from custom.engine import (PROJECT_ROOT, build_adb_controller, detect_adb_endpoint,
+                           GracefulStopRequested, ocr_screen_items)
+from custom.raid_vision import Frame, match, raid_targets
+from custom.state_manager import save_json_utf8_nobom
+from custom.vision_utils import imwrite_utf8
+
+
+class Uncertain(RuntimeError):
+    pass
+
+
+def choose_turn(frame, mode, used, redline_used):
+    """未知回合绝不出招。危险状态先于护盾、增益和压血。"""
+    dot = frame.damage(mode["damage_statuses"])
+    if dot:
+        return ("停机" if dot == "状态栏不明" else "小魔力药水"), dot
+    hp, mp, ward = (frame.number(y) for y in (699, 726, 754))
+    if hp is None:
+        return "停机", "血量不明"
+    if mp is not None and mp < 220:
+        return "小魔力药水", "补充魔力"
+    if "狂暴" in used and hp <= 1500 and not mode["allow_redline_defeat"]:
+        return "小魔力药水", "低血保护"
+    if not ward or not frame.at("回合",(235,275,428,684)):
+        return "欧坦尼护盾", "开盾"
+    if ward < 45000:
+        return "护盾转移", "恢复护盾"
+    if hp > 1 and "狂暴" not in used and not redline_used and (hp > 1500 or mode["allow_redline_defeat"]):
+        return "狂暴", "逐回合压血"
+    for buff in ("魔像的坚韧","斯卡蒂的呼召","飞龙之速","飞龙之歌","魔法增幅"):
+        if buff not in used and mp and mp > 450:
+            return buff, "强化"
+    return "堡垒", "维持护盾"
+
+
+class Raid:
+    def __init__(self, config):
+        self.conf = config
+        self.mode = config["mode"]
+        self.stop_file = PROJECT_ROOT / "STOP.txt"
+        self.session = SimpleNamespace(fatal_reason="")
+        self.deadline = time.monotonic() + self.mode["max_minutes"] * 60
+        self.path = PROJECT_ROOT / "logs/smoke/raid"
+        self.path.mkdir(parents=True, exist_ok=True)
+        self.last = None
+        self.redline_used = False
+        self.data = dict(fights=0, wins=0, losses=0, potions=0, turn=0, hp=None, target="",
+                         phase="准备", message="", started=time.time())
+
+    def connect(self):
+        self.check()
+        Tasker.set_log_dir(PROJECT_ROOT / "logs")
+        Tasker.set_stdout_level(LoggingLevelEnum.Error)
+        self.resource = Resource()
+        if not self.resource.post_bundle(PROJECT_ROOT / "resource").wait().succeeded:
+            raise Uncertain("识别资源加载失败")
+        self.ctrl = build_adb_controller(self.conf, *detect_adb_endpoint(self.conf))
+        self.ctrl.set_screenshot_target_short_side(720)
+        if not self.ctrl.post_connection().wait().succeeded:
+            raise Uncertain("无法连接模拟器")
+        self.tasker = Tasker()
+        if not self.tasker.bind(self.resource, self.ctrl):
+            raise Uncertain("无法绑定模拟器")
+
+    def report(self, phase, message):
+        self.data.update(phase=phase, message=message, updated=time.time())
+        save_json_utf8_nobom(PROJECT_ROOT / "state/local_raid.json", self.data)
+        print(f"[本地副本] {phase} · {message}", flush=True)
+
+    def should_stop(self):
+        return self.stop_file.exists()
+
+    def check(self):
+        if self.should_stop():
+            raise GracefulStopRequested("收到停止请求")
+        if time.monotonic() >= self.deadline:
+            raise GracefulStopRequested("达到本次时长上限")
+
+    def sleep(self, seconds):
+        end = time.monotonic()+seconds
+        while (remaining := end-time.monotonic()) > 0:
+            self.check()
+            time.sleep(min(.1, remaining))
+
+    def grab(self):
+        self.check()
+        img = self.ctrl.post_screencap().wait().get()
+        if img is None or img.shape[:2] != (1280,720):
+            raise Uncertain("需要 720×1280 竖屏")
+        return img
+
+    def see(self):
+        img = self.grab()
+        self.last = Frame(img, ocr_screen_items(self.tasker,self,img))
+        return self.last
+
+    def wait(self, predicate, why, timeout=5):
+        end = time.monotonic()+timeout
+        while time.monotonic()<end:
+            f = self.see()
+            if predicate(f):
+                return f
+            self.sleep(.17)
+        raise Uncertain(why)
+
+    def save(self, name):
+        if self.last is not None:
+            imwrite_utf8(self.path/(name+".png"),self.last.im)
+
+    def tap(self, point, pause=.36, hold=0):
+        self.check()
+        if not point:
+            raise Uncertain("未确认操作目标")
+        x,y = point
+        job = self.ctrl.post_swipe(x,y,x,y,hold) if hold else self.ctrl.post_click(x,y)
+        if not job.wait().succeeded:
+            raise Uncertain("模拟器未接受操作")
+        self.sleep(pause)
+
+    def swipe(self, start, end):
+        self.check()
+        if not self.ctrl.post_swipe(*start,*end,380).wait().succeeded:
+            raise Uncertain("无法滚动列表")
+        self.sleep(.7)
+
+    def use_potion(self, f):
+        if self.data["potions"] >= self.mode["max_potions"]:
+            raise Uncertain("已到小魔力药水使用上限")
+        pt = f.potion(quick=True)
+        if not pt:
+            self.tap(f.at("物品",(380,1130,690,1260),True))
+            bag = self.wait(lambda s: not s.ready() and any(k in s.text for k in
+                            ("药水","药剂","秘药","蘑菇")), "无法确认战斗物品栏")
+            pt = bag.potion()
+            if not pt or pt[1]>1235:
+                self.swipe((320,1020),(320,330))
+                bag = self.see()
+                pt = bag.potion()
+            if not pt or bag.ready():
+                raise Uncertain("未同时确认小魔力药水名称与蓝瓶图标")
+        self.tap(pt,.18)
+        self.data["potions"] += 1
+
+    def cast(self, f, skill):
+        if skill in ("堡垒","欧坦尼护盾"):
+            pt = f.at(skill,(15,950,358,1130))
+        else:
+            pt = f.at(skill,(20,810,699,901))
+            if not pt:
+                self.tap(f.at("法术",(376,1020,690,1145),True))
+                menu = self.wait(lambda s: s.at("欧坦尼护盾",(20,120,690,810)) and
+                                 not s.ready(), "未确认法术列表",3)
+                pt = menu.at(skill,(20,120,699,1125))
+                if not pt:
+                    raise Uncertain(f"当前预设没有识别到「{skill}」，未修改配装")
+        self.tap(pt,.18)
+
+    def settle(self, f):
+        result = f.outcome()
+        if not result or "复活" in f.text:
+            raise Uncertain("结算页包含未确认选项")
+        self.save("last_"+("win" if result=="胜利" else "loss"))
+        self.tap(f.at("继续",(135,800,590,1260),True),1.6)
+        # 胜利继续后游戏会短暂重现刚才的进场按钮，必须关闭详情，禁止原位置连按。
+        back = self.wait(lambda s: s.world() or s.at("本地副本活动"),"未返回副本详情或地图",9)
+        if not back.world():
+            self.close()
+        self.wait(Frame.world,"未确认返回麦若普斯",10)
+        self.data["wins" if result=="胜利" else "losses"] += 1
+        if result == "战败":
+            self.redline_used = True
+        self.report(result, "已确认回到麦若普斯")
+        return result
+
+    def fight(self):
+        used = set()
+        self.data.update(fights=self.data["fights"]+1,turn=0,hp=None)
+        # 最后一次出招后仍须接收结算，不能额外出招。
+        for turn in range(1,self.mode["max_turns"]+2):
+            f = self.wait(lambda s: s.outcome() or s.ready(), "未确认玩家回合或副本结算",16)
+            if f.outcome():
+                return self.settle(f)
+            if turn > self.mode["max_turns"]:
+                raise Uncertain("已到单场回合上限")
+            action, reason = choose_turn(f,self.mode,used,self.redline_used)
+            if action=="停机":
+                self.sleep(.45)
+                f = self.wait(lambda s:s.ready() or s.outcome(),"无法确认战斗画面",4)
+                if f.outcome():
+                    return self.settle(f)
+                action,reason = choose_turn(f,self.mode,used,self.redline_used)
+                if action=="停机":
+                    raise Uncertain(reason+"，请保持状态文字展开")
+            hp = f.number(699)
+            self.data.update(turn=turn,hp=hp)
+            self.report("战斗", f"第 {turn} 回合 · 血量 {hp or '待确认'} · {reason} · {action}")
+            if hp == 1:
+                self.redline_used = True
+                if turn == 1:
+                    self.save("one_hp")
+            if action=="小魔力药水":
+                self.save("potion_turn")
+                self.use_potion(f)
+            else:
+                self.cast(f,action)
+                used.add(action)
+            # 动画完成前不可重复点击。回合必须从亮到暗或出现结算。
+            end = time.monotonic()+3
+            while time.monotonic()<end:
+                if (self.grab()[1070:1130,466:598].min(2)>220).sum()<50:
+                    break
+                self.sleep(.1)
+            else:
+                raise Uncertain("出招后未确认回合切换")
+            self.sleep(.67)
+
+    def close(self):
+        from custom.screen_state import find_close_x_button
+        self.tap(find_close_x_button(self.last.im, PROJECT_ROOT/"resource/image"), .6)
+
+    def layers(self, f):
+        if not f.world():
+            raise Uncertain("请先回到麦若普斯的公会周边地图")
+        self.tap(match(f.im,"layers",(564,630,719,1100)))
+        panel = self.wait(lambda s:s.layer() is not None,"未确认显示副本复选框")
+        if panel.layer() is False:
+            self.tap(panel.at("显示副本"))
+            self.wait(lambda s:s.layer() is True,"显示副本未成功开启")
+        self.close()
+        self.wait(Frame.world,"未返回麦若普斯")
+        self.report("准备","已确认显示副本")
+
+    @staticmethod
+    def correct_class(f):
+        return any("御夫座" in t and "贝奥武夫" in t and "强袭者" in t
+                   for t,x,y in f.words if 250<y<640)
+
+    def menu(self):
+        if not self.last.world():
+            raise Uncertain("角色菜单必须从地图打开")
+        self.tap((360,1176))
+        return self.wait(lambda s:s.at("更换职业") and s.at("状态",(240,920,477,1150)),
+                         "未确认角色菜单")
+
+    def back_to_world(self):
+        for _ in range(3):
+            if self.last.world():
+                return
+            self.close()
+            self.see()
+        if not self.last.world():
+            raise Uncertain("未能关闭角色菜单")
+
+    def check_class(self):
+        self.tap(self.menu().at("状态",(240,920,477,1150),True),.75)
+        f = self.wait(lambda s:s.at("更换法术") and s.at("更换职业"),"无法确认角色状态")
+        ready = self.correct_class(f)
+        self.back_to_world()
+        return ready
+
+    def change_class(self):
+        if not self.check_class():
+            self.tap(self.menu().at("更换职业"),2.0)
+            for _ in range(12):
+                f = self.see()
+                if f.at("御夫座") or f.at("瓦尔哈拉",(148,0,570,155)):
+                    break
+                if not f.at("等级") or f.at("世界副本已完成") or not f.at("之路",(90,0,595,138)):
+                    raise Uncertain("未确认职业分类，未点击转换")
+                self.tap((666,72),1.4)
+            else:
+                raise Uncertain("没有找到驯兽师之路")
+            for _ in range(5):
+                f = self.see()
+                pt = f.class_card()
+                if pt:
+                    break
+                self.swipe((488,980),(488,320))
+            else:
+                raise Uncertain("没有找到御夫座-贝奥武夫 / 强袭者")
+            self.tap(pt)
+            f = self.wait(Frame.conversion, "未确认免费转换到目标职业")
+            self.tap(f.conversion())
+            ok = self.wait(lambda s:s.at("职业更换成功") and s.at("继续"),"未确认职业更换成功",9)
+            self.tap(ok.at("继续",(70,650,675,1260),True),1)
+            self.see()
+            self.back_to_world()
+            if not self.check_class():
+                raise Uncertain("转换后职业复核失败")
+        self.report("准备","已确认御夫座-贝奥武夫 / 强袭者")
+
+    @staticmethod
+    def guild_entry(f):
+        pt = f.at("纪念碑公会",(65,160,650,986),True)
+        if pt and f.world():
+            x,y = pt
+            return f.at("点击进入",(x-90,y+10,x+90,y+80))
+
+    def bind_guild(self):
+        entry = self.guild_entry(self.last)
+        if not entry:
+            self.tap(self.last.at("地图",(590,1175,715,1265),True),.8)
+            f = self.wait(lambda s:not s.world() and s.at("纪念碑公会"),
+                          "大地图没有显示纪念碑公会，请靠近公会后启动")
+            x,y = f.at("纪念碑公会",(48,190,683,1080),True) or (0,0)
+            if y < 240:
+                raise Uncertain("公会图标在屏幕边缘，未执行旅行")
+            self.tap((x-25,y-37))
+            f = self.wait(lambda s:s.at("公会大厅") and s.at("旅行至此"),"未确认公会目的地")
+            self.tap(f.at("旅行至此",(135,750,585,1170),True),.9,1600)
+            self.wait(self.guild_entry,"未抵达纪念碑公会",40)
+            entry = self.guild_entry(self.last)
+        self.tap(entry,1.2)
+        f = self.wait(Frame.hall_exit, "未确认纪念碑公会大厅", 12)
+        self.save("guild_inside")
+        self.tap(f.hall_exit(),1.8)
+        self.wait(self.guild_entry,"未确认从公会返回麦若普斯",10)
+        self.save("guild_outside")
+        self.report("公会","已进入大厅并回到麦若普斯")
+
+    def prepare(self):
+        f = self.wait(Frame.world,"请从麦若普斯地图启动，不能在其他战斗或菜单中运行",4)
+        self.layers(f)
+        self.change_class()
+        self.bind_guild()
+
+    def explore(self):
+        route = self.mode["patrol"]
+        for step, move in enumerate([None]+route):
+            self.check()
+            if not self.last.world():
+                raise Uncertain("巡查前未确认麦若普斯")
+            if move:
+                self.tap(move,1.9)
+                self.see()
+            self.report("巡查",f"公会周边 · 第 {step+1}/{len(route)+1} 处")
+            tried = []
+            for _ in range(7):
+                f = self.last
+                if f.world():
+                    candidates = [pt for pt in raid_targets(f.im) if
+                                  all((pt[0]-x)**2+(pt[1]-y)**2>105**2 for x,y in tried)]
+                    if not candidates:
+                        break
+                    pt = candidates[0]
+                    tried.append(pt)
+                    self.tap(pt,.76)
+                    f = self.see()
+                    if f.world():
+                        self.sleep(.75)
+                        f = self.see()
+                        if f.world():
+                            continue
+                if not f.at("本地副本活动"):
+                    raise Uncertain("候选点打开了其他界面，未长按")
+                if f.at("再次挑战") or f.at("公开"):
+                    self.report("跳过","该目标仍在冷却" if f.at("再次挑战") else "非私人目标")
+                    self.close()
+                    self.wait(Frame.world,"未退回地图")
+                    continue
+                f = self.wait(Frame.enter,"未同时确认本地副本标题、私人标记和进战按钮",3)
+                tx,ty = f.at("本地副本活动")
+                name = next((t for t,x,y in f.words if 205<x<610 and ty+15<y<ty+70),"本地副本").strip("-")
+                self.data.update(target=name,turn=0,hp=None)
+                self.report("进场", name)
+                self.save("entry")
+                self.tap(f.enter(),1.25,1650)
+                result = self.fight()
+                if self.data["losses"] >= self.mode["max_defeats"]:
+                    return "达到战败保护上限"
+                if self.data["fights"] >= self.mode["max_fights"]:
+                    return "达到本次场数上限"
+                if result == "战败":
+                    return "复活"
+                self.sleep(.8)
+                self.wait(Frame.world,"结算后地图未就绪")
+            if not self.last.world():
+                raise Uncertain("巡查中遇到未知弹窗")
+        return "本轮公会周边巡查结束"
+
+
+def run_raid(config, probe=False):
+    bot = Raid(config)
+    try:
+        bot.connect()
+        if probe:
+            f = bot.see()
+            bot.save("probe")
+            print(f"[本地副本] 地图={f.world()} 战斗={f.ready()} 本地副本={bool(f.enter())}")
+            return 0
+        bot.report("准备","检查麦若普斯地图")
+        bot.prepare()
+        for _ in range(bot.mode["max_defeats"]+1):
+            end = bot.explore()
+            if end != "复活":
+                break
+        bot.report("结束",end)
+        return 0
+    except (KeyboardInterrupt, GracefulStopRequested) as exc:
+        bot.report("停止",str(exc) or "用户停止")
+        return 0
+    except Exception as exc:
+        bot.save("unknown")
+        bot.report("暂停",str(exc))
+        if bot.last is not None:
+            print("[本地副本] 现场 logs/smoke/raid/unknown.png · "+bot.last.text[:220])
+        return 1
+

@@ -74,6 +74,10 @@ def run_selected(args, config):
         run_test_013(config)
         run_settlement(config)
         ran_any_test = True
+    if args.test_raid or args.test_all:
+        from tests.local_raid import run_local_raid
+        run_local_raid()
+        ran_any_test = True
     if args.test_gui or args.test_all:
         run_test_gui()
         ran_any_test = True

@@ -363,7 +363,7 @@ def run_test_010(config: dict[str, Any]) -> bool:
     assert mode["expected_floors"] == 12, mode
     assert mode["entry_card"] == "event_lower" and mode["clear_policy"] == "minimap_green_monsters", mode
     assert len(mode["monument_order"]) == 4 and len(mode["four_paths"]) == 4, mode
-    applied = apply_mode({}, BASE_DIR)
+    applied = apply_mode({}, BASE_DIR, DEFAULT_MODE)
     assert applied["mode_id"] == "event_monument_12f", applied.get("mode_id")
     assert applied["monument"]["monument_order"] == mode["monument_order"], applied["monument"]
     assert hub.expected_floors == 12 and hub.floor.total_floors == 12, (hub.expected_floors, hub.floor.total_floors)
