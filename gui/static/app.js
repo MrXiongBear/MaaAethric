@@ -127,7 +127,7 @@ function modeById(id) {
 
 function fillModeSelects() {
   const options = state.catalog.modes.map((m) => ({ value: m.id, label: m.display_name }));
-  const current = state.status?.mode?.id || state.catalog.default;
+  const current = state.catalog.default;
   ['#mode-select', '#f-mode'].forEach((sel) => {
     const el = $(sel);
     if (!el) return;
@@ -214,13 +214,44 @@ function paintRows() {
   });
 }
 
+function showMode() {
+  const {runner, raid} = state.status || {};
+  const select = $('#mode-select');
+  const idx = runner?.argv?.indexOf('--mode') ?? -1;
+  if (runner?.running && runner.kind === 'bot' && idx >= 0) {
+    select.value = runner.argv[idx + 1];
+  }
+  const local = select.value === 'local_raid';
+  $('.progress').hidden = local;
+  $('#btn-open-once').hidden = local;
+  $('#raid-panel').hidden = !local;
+  if (!local) $('#raid-redline').checked = false;
+  if (local) {
+    const live = runner?.running && runner.kind === 'bot';
+    $('#raid-redline').disabled = !!runner?.running;
+    if (live) $('#raid-redline').checked = runner.argv.includes('--allow-redline-defeat');
+    else if (state.wasRaiding) $('#raid-redline').checked = false;
+    state.wasRaiding = live;
+    const data = live && !(raid?.started >= runner.started_at - 1) ? {} : raid || {};
+    $('#raid-phase').textContent = live ? data.phase || '准备' : data.updated ? '上次记录' : '';
+    for (const key of ['wins', 'losses', 'potions']) {
+      $('#raid-' + key).textContent = data[key] || 0;
+    }
+    $('#raid-target').textContent = data.target || '纪念碑公会周边';
+    $('#raid-hero').textContent = data.turn ? '第 ' + data.turn + ' 回合 · 血量 ' + (data.hp ?? '未知') : '';
+    $('#raid-note').textContent = data.message || '自动显示副本、检查职业并绑定公会复活点。';
+  }
+  renderHeading();
+}
+
 function renderHeading() {
   if (!state.status || !state.connected) return;
   const {runner, monument: {round}} = state.status;
   let title = '等待启动';
   if (runner.running && runner.kind === 'bot') {
-    title = round.current_monument || PHASE_LABEL[round.phase] || '正在启动';
-    if (round.current_monument && round.phase === 'clearing' && state.floor &&
+    const local = $('#mode-select').value === 'local_raid';
+    title = local ? $('#raid-phase').textContent : round.current_monument || PHASE_LABEL[round.phase] || '正在启动';
+    if (!local && round.current_monument && round.phase === 'clearing' && state.floor &&
         state.floorMonument === round.current_monument) {
       title += ' · 第 ' + state.floor + ' 层';
     }
@@ -290,11 +321,11 @@ function renderStatus(st) {
   state.monumentBase = { at: Date.now(), items };
   paintRows();
   renderRound(round);
-  renderHeading();
   if (st.mode?.id && state.catalog.default !== st.mode.id) {
     state.catalog.default = st.mode.id;
     $('#mode-select').value = st.mode.id;
   }
+  showMode();
   renderAbout();
 }
 
@@ -311,6 +342,7 @@ async function loadCatalog() {
   const data = await api('/api/modes');
   state.catalog = { modes: data.modes || [], reserved: data.reserved || [], default: data.default || '' };
   fillModeSelects();
+  showMode();
 }
 
 /* ---------------- 日志 ---------------- */
@@ -334,6 +366,7 @@ function briefEvent(line) {
   const kind = classify(text);
   if (kind === 'is-err') return ['异常', text, kind];
   if (line.kind === 'test_all') return ['自检', text, kind];
+  if (text.startsWith('[本地副本] ')) return ['副本', text.slice(7), kind];
   let m;
   if ((m = text.match(FLOOR_ENTRY))) return ['探索', '进入第 ' + m[1] + ' 层', 'is-info'];
   if ((m = text.match(/^\[FloorSummary\] 房间 (\d+) OF \d+ 结束.*用时=([\d.]+)s/))) {
@@ -439,7 +472,9 @@ async function startBot() {
     return;
   }
   try {
-    await api('/api/start', { method: 'POST', body: { mode } });
+    const redline = mode === 'local_raid' && $('#raid-redline').checked;
+    await api('/api/start', { method: 'POST', body: { mode, redline } });
+    $('#raid-redline').checked = false;
     toast('挂机已启动', 'ok');
     pollStatus();
   } catch (err) {
@@ -567,7 +602,7 @@ async function saveConfig(event) {
 function renderAbout() {
   const st = state.status;
   if (!st) return;
-  const mode = modeById(st.mode?.id || state.catalog.default);
+  const mode = modeById($('#mode-select').value || st.mode?.id || state.catalog.default);
   $('#about-mode').textContent = mode?.display_name || '—';
   $('#about-python').textContent = st.server?.python || '—';
   $('#about-url').textContent = `http://127.0.0.1:${st.server?.port || location.port}/`;
@@ -586,6 +621,7 @@ async function boot() {
   $('#btn-stop').addEventListener('click', stopBot);
   $('#btn-kill').addEventListener('click', killBot);
   $('#btn-open-once').addEventListener('click', openMonumentDialog);
+  $('#mode-select').addEventListener('change', showMode);
   $('#btn-test').addEventListener('click', runSelfTest);
   $('#btn-logs').addEventListener('click', () => openTarget('logs'));
   $('#btn-clear').addEventListener('click', () => {

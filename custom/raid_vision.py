@@ -85,14 +85,23 @@ class Frame:
                     and self.at("物品",(430,1175,578,1265)) and "地图选项" not in self.text
                     and "主菜单" not in self.text and match(self.im,"layers",(564,630,719,1100)))
 
-    def hall_exit(self):
-        # 淡入阶段字已可识别，按钮还不可点。等待白色文字与底部菜单均出现。
+    def hall_exit(self, allow_approach=False):
+        # 角色离出口稍远时，下方回图按钮持续半透明，此时左上角仍能离开。
         pt = self.at("回到地图", (60,550,623,1136), True)
-        if pt and self.at("物品", (430,1175,578,1265)) and (
-                self.at("离开区域") or self.at("纪念碑公", (144,16,571,140))):
+        guild = self.at("纪念碑公", (144,16,571,140)) or match(self.im,"hall_title",(240,26,481,127),.86)
+        if pt and guild and self.at("物品", (430,1175,578,1265)):
             x, y = pt
             if (self.im[y-18:y+18,x-52:x+52].min(2)>185).sum() > 75:
                 return pt
+            leave = self.at("离开区域", (10,40,118,140), True)
+            if leave and self.at("地图",(590,1175,715,1265),True):
+                return leave[0], leave[1]-35
+            if allow_approach and self.at("地图",(590,1175,715,1265),True):
+                return pt
+
+    def detail_ready(self):
+        return bool(self.at("本地副本活动",(125,75,620,480)) and
+                    (self.at("再次挑战") or self.at("公开") or self.enter()))
 
     def layer(self):
         word = self.at("显示副本", (65,230,385,1120), True)
@@ -133,7 +142,7 @@ class Frame:
             return self.at("转换",(50,410,633,1085),True)
 
     def ready(self):
-        if self.outcome() or not self.at("暴怒",(0,128,222,306)):
+        if self.outcome() or not any(self.at(k,(0,128,222,306)) for k in ("暴怒","爆怒")):
             return False
         # 动画中指令文字仍可 OCR，但呈灰色。只接收已亮起的玩家回合。
         return (all(self.at(k,(0,925,715,1260),True) for k in ("攻击","法术","物品","逃跑"))
@@ -168,4 +177,11 @@ class Frame:
             x,y = pt
             if match(self.im,"small_mana",(x-45,y-80,x+45,y-8),.88):
                 return pt
+        # 透明背包会把后方战报并入药名。仍要求整行药名字形和小蓝瓶同时命中。
+        if not quick and self.at("小魔力药水",region):
+            label = match(self.im,"mana_label",region,.91)
+            if label:
+                x,y = label
+                if match(self.im,"small_mana",(x-45,y-80,x+45,y-8),.88):
+                    return label
         return None

@@ -42,6 +42,23 @@ def run_local_raid():
     assert not extra(frames["class_list"], ("转换", 340, 773)).conversion()
     assert bot.guild_entry(frames["outside"]) and bot.guild_entry(frames["guild"])
     assert frames["hall"].hall_exit() and not frames["fading"].hall_exit()
+    assert frames["dim_exit"].hall_exit()[1] < 130
+    assert frames["no_banner"].hall_exit()[1] > 550
+    assert not frames["fading"].hall_exit(allow_approach=True)
+    assert not frames["hall1237"].hall_exit() and frames["graytap"].hall_exit()
+    clicks = []
+    hall = iter([frames["graytap"], frames["outside"]])
+    def see_hall():
+        bot.last = next(hall)
+        return bot.last
+    bot.see = see_hall
+    bot.report = bot.save = lambda *_: None
+    bot.tap = lambda pt,*_: clicks.append(pt)
+    bot.exit_hall(frames["hall1237"])
+    assert clicks == [frames["hall1237"].hall_exit(allow_approach=True),frames["graytap"].hall_exit()]
+    assert clicks[0] and clicks[0] != clicks[1] and bot.last.world()
+    assert not frames["loading"].detail_ready() and frames["afterlose"].detail_ready()
+    assert frames["cluster"].world() and raid_targets(frames["cluster"].im)
     assert not raid_targets(frames["guild"].im)
     assert frames["east2"].world() and raid_targets(frames["east2"].im)
     assert frames["golementry"].enter() and not frames["golementry"].world()
@@ -94,6 +111,7 @@ def run_local_raid():
         assert f.potion(quick=True), k
     assert frames["burn"].number(699) == 1
     assert frames["items_settled"].potion() and not frames["items_settled"].potion(True)
+    assert frames["overlap"].potion() and not frames["overlap"].potion(True)
     empty = Frame(ward.im,[])
     assert choose_turn(empty,mode,set(),False)[0] == "停机"
     assert not extra(empty,("小魔力药水",520,877)).potion(True)
@@ -138,8 +156,8 @@ def run_local_raid():
     # 巡查中第一只仍在冷却，下一只可进入。胜利后继续巡查到场数上限。
     bot = Raid(dict(config,mode=dict(mode,max_fights=2,patrol=[[395,980]])))
     bot.last = frames["south2"]
-    queue = iter(frames[k] for k in ("afterlose","south2","sphinx","sphinx","outside",
-                                     "east2","golementry","golementry"))
+    queue = iter(frames[k] for k in ("loading","afterlose","south2","loading","sphinx","outside",
+                                     "east2","loading","golementry"))
     bot.see, bot.tap, bot.sleep = see, lambda pt,*args: clicks.append((pt,args)), lambda *_: None
     bot.report = bot.save = lambda *_: None
     def win():

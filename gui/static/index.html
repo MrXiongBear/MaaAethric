@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="dark">
 <title>MaaAethric</title>
 <link rel="icon" href="/static/mark.svg">
-<link rel="stylesheet" href="/static/style.css?v=120">
-<script defer src="/static/app.js?v=120"></script>
+<link rel="stylesheet" href="/static/style.css?v=130">
+<script defer src="/static/app.js?v=130"></script>
 </head>
 <body>
 <header>
@@ -56,6 +56,20 @@
         </table>
       </div>
     </section>
+    <section class="panel" id="raid-panel" aria-label="本地副本进度" hidden>
+      <div class="bar">
+        <h2>本地副本</h2><span id="raid-phase"></span>
+        <div class="stats">胜利 <b id="raid-wins">0</b><span>战败 <b id="raid-losses">0</b></span>
+          <span>小蓝瓶 <b id="raid-potions">0</b></span>
+        </div>
+      </div>
+      <div class="raid-body">
+        <div><strong id="raid-target"></strong><span id="raid-hero"></span></div>
+        <p id="raid-note"></p>
+        <label class="switch"><input type="checkbox" id="raid-redline">本次允许压血时战败一次，复活后换怪（原目标会冷却）</label>
+        <p>从麦若普斯的纪念碑公会附近启动，保持状态文字展开。只挑战已召唤的副本。</p>
+      </div>
+    </section>
     <section class="panel logs" aria-label="运行日志">
       <div class="bar">
         <h2>运行日志</h2>
@@ -78,7 +92,7 @@
           <label>默认模式<select id="f-mode"></select></label>
           <label>技能关键词<input type="text" id="f-skill-keyword" placeholder="例如 堡垒"></label>
           <label>宝箱优先级<input type="text" id="f-chest-priority" placeholder="钥匙，欧币，材料"></label>
-          <p>越靠前越优先，用逗号分隔。</p>
+          <p>以上技能和宝箱仅用于纪念碑。宝箱按优先顺序用逗号分隔。</p>
         </fieldset>
         <fieldset class="panel">
           <h2><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#device"/></svg>模拟器连接</h2>

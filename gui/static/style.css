@@ -88,6 +88,13 @@ option { background: var(--raised); }
 .stats { margin-left: auto; gap: 6px; color: var(--muted); font-size: 13px; }
 .stats b { color: var(--ink); font-weight: 600; margin-left: 2px; }
 .stats span { margin-left: 14px; }
+#raid-phase, .raid-body p, #raid-hero { color: var(--muted); font-size: 13px; }
+.raid-body { padding: 18px 20px; border-top: 1px solid var(--rule); }
+.raid-body strong { font-size: 17px; font-weight: 600; }
+#raid-hero { margin-left: 16px; font-variant-numeric: tabular-nums; }
+.raid-body p { margin: 10px 0 0; }
+#raid-note { color: var(--ink); font-size: 14px; }
+.raid-body .switch { margin-top: 14px; width: fit-content; }
 #segments { display: flex; gap: 4px; margin-left: 6px; }
 #segments i { width: 20px; height: 6px; border-radius: 2px; background: #373e42; }
 #segments i.done { background: var(--jade); }

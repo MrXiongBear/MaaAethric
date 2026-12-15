@@ -35,7 +35,7 @@ BASE_DIR = GUI_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 STATIC_DIR = GUI_DIR / "static"
 STATE_DIR = BASE_DIR / "state"
 LOGS_DIR = BASE_DIR / "logs"
@@ -684,7 +684,7 @@ def collect_monuments() -> dict[str, Any]:
     try:
         from custom.modes import load_mode  # noqa: PLC0415
 
-        names = list(load_mode(BASE_DIR, cat["default"])["monument_order"])
+        names = list(load_mode(BASE_DIR, "event_monument_12f")["monument_order"])
     except Exception:  # noqa: BLE001
         names = list((timers.get("monuments") or {}).keys())
     names = names or list(DEFAULT_MONUMENTS)
@@ -764,6 +764,7 @@ def api_status() -> dict[str, Any]:
         },
         "runner": snap,
         "mode": mon["mode"],
+        "raid": read_json(STATE_DIR / "local_raid.json", {}),
         "monument": {
             "items": mon["monuments"],
             "cooldown_seconds": mon["cooldown_seconds"],
@@ -956,12 +957,15 @@ class Handler(BaseHTTPRequestHandler):
                 assert _RUNNER is not None
                 cat = mode_catalog()
                 mode_id = str((payload or {}).get("mode") or cat["default"]).strip()
-                if mode_id not in [m["id"] for m in cat["modes"]]:
+                if mode_id not in [m["id"] for m in cat["modes"] if m.get("available")]:
                     raise ValueError(f"未知模式 {mode_id}")
                 if _RUNNER.running():
                     self._error(409, "已有任务在运行，请先停止")
                     return
-                self._json({"ok": True, **_RUNNER.start(build_child_argv("bot", mode_id), "bot")})
+                argv = build_child_argv("bot", mode_id)
+                if mode_id == "local_raid" and payload.get("redline") is True:
+                    argv.append("--allow-redline-defeat")
+                self._json({"ok": True, **_RUNNER.start(argv, "bot")})
                 return
             if path == "/api/stop":
                 assert _RUNNER is not None
@@ -986,7 +990,7 @@ class Handler(BaseHTTPRequestHandler):
                     {
                         "ok": True,
                         **_RUNNER.start(
-                            build_child_argv("open_once", cat["default"], monument), "open_once"
+                            build_child_argv("open_once", "event_monument_12f", monument), "open_once"
                         ),
                     }
                 )

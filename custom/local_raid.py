@@ -141,7 +141,8 @@ class Raid:
             pt = bag.potion()
             if not pt or pt[1]>1235:
                 self.swipe((320,1020),(320,330))
-                bag = self.see()
+                bag = self.wait(lambda s:not s.ready() and s.potion() and s.potion()[1] < 1235,
+                                "未同时确认小魔力药水名称与蓝瓶图标",4)
                 pt = bag.potion()
             if not pt or bag.ready():
                 raise Uncertain("未同时确认小魔力药水名称与蓝瓶图标")
@@ -318,15 +319,34 @@ class Raid:
             self.wait(self.guild_entry,"未抵达纪念碑公会",40)
             entry = self.guild_entry(self.last)
         self.tap(entry,1.2)
-        f = self.wait(Frame.hall_exit, "未确认纪念碑公会大厅", 12)
+        f = self.wait(lambda s:s.hall_exit(allow_approach=True), "未确认纪念碑公会大厅", 12)
         self.save("guild_inside")
-        self.tap(f.hall_exit(),1.8)
-        self.wait(self.guild_entry,"未确认从公会返回麦若普斯",10)
-        self.save("guild_outside")
+        self.exit_hall(f)
         self.report("公会","已进入大厅并回到麦若普斯")
 
+    def exit_hall(self, f):
+        pt = f.hall_exit()
+        if not pt:
+            # 横幅遮住左上角出口时，灰色的回图按钮只会让角色走向出口。
+            self.report("公会", "走近出口，等待回图按钮亮起")
+            self.tap(f.hall_exit(allow_approach=True), 1.2)
+            f = self.wait(lambda s:self.guild_entry(s) or s.hall_exit(),
+                          "未确认角色抵达公会出口", 12)
+            if self.guild_entry(f):
+                self.save("guild_outside")
+                return
+            pt = f.hall_exit()
+        self.report("公会", "离开区域" if pt[1] < 160 else "回到地图")
+        self.tap(pt,1.8)
+        self.wait(self.guild_entry,"未确认从公会返回麦若普斯",10)
+        self.save("guild_outside")
+
     def prepare(self):
-        f = self.wait(Frame.world,"请从麦若普斯地图启动，不能在其他战斗或菜单中运行",4)
+        f = self.wait(lambda s:s.world() or s.hall_exit(allow_approach=True),
+                      "请从麦若普斯地图或纪念碑公会大厅启动",8)
+        if not f.world():
+            self.exit_hall(f)
+            f = self.last
         self.layers(f)
         self.change_class()
         self.bind_guild()
@@ -358,14 +378,19 @@ class Raid:
                         f = self.see()
                         if f.world():
                             continue
-                if not f.at("本地副本活动"):
-                    raise Uncertain("候选点打开了其他界面，未长按")
+                # 详情可能先只加载背景与叉号，再出现标题、召唤者和长按按钮。
+                if not f.detail_ready():
+                    f = self.wait(lambda s:s.detail_ready() or s.world(),
+                                  "未确认私人副本进战按钮或冷却状态，未长按",10)
+                    if f.world():
+                        continue
                 if f.at("再次挑战") or f.at("公开"):
                     self.report("跳过","该目标仍在冷却" if f.at("再次挑战") else "非私人目标")
                     self.close()
                     self.wait(Frame.world,"未退回地图")
                     continue
-                f = self.wait(Frame.enter,"未同时确认本地副本标题、私人标记和进战按钮",3)
+                if not f.enter():
+                    raise Uncertain("未同时确认本地副本标题、私人标记和进战按钮")
                 tx,ty = f.at("本地副本活动")
                 name = next((t for t,x,y in f.words if 205<x<610 and ty+15<y<ty+70),"本地副本").strip("-")
                 self.data.update(target=name,turn=0,hp=None)
@@ -412,4 +437,3 @@ def run_raid(config, probe=False):
         if bot.last is not None:
             print("[本地副本] 现场 logs/smoke/raid/unknown.png · "+bot.last.text[:220])
         return 1
-

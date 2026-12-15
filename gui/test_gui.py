@@ -306,6 +306,9 @@ def _run_isolated_gui_selftest() -> int:
         code, modes = request(base, "/api/modes")
         ids = [m["id"] for m in (modes.get("modes") or [])]
         check(code == 200 and "event_monument_12f" in ids, "/api/modes 读出自定义模式", str(ids))
+        check(any(m["id"] == "local_raid" and m.get("available") for m in modes["modes"]),
+              "本地副本可独立选择")
+        check(isinstance(status.get("raid"), dict), "本地副本进度独立返回")
         check(len(modes.get("reserved") or []) == 3, "/api/modes 返回 3 个预留模式")
 
         # 2) 配置读写隔离
@@ -330,6 +333,13 @@ def _run_isolated_gui_selftest() -> int:
         check(not changed, "config.json 与 config/modes/*.json 未被改写", str(changed))
         bad_code, bad = request(base, "/api/config", "POST", {"mode_id": "not_a_mode"})
         check(bad_code == 400 and not bad.get("ok"), "非法模式被拒绝（400）", f"{bad_code} {bad}")
+        for selected in ("local_raid", "event_monument_12f"):
+            request(base, "/api/config", "POST", {"mode_id": selected})
+            _, current = request(base, "/api/status")
+            check(current["mode"]["id"] == selected and len(current["monument"]["items"]) == 4,
+                  f"切换到 {selected} 后保留四碑记录")
+        check(json.loads(user_json.read_text(encoding="utf-8"))["combat"] == written["combat"],
+              "切换玩法后保留纪念碑技能")
 
         # 3) 子进程启停
         code, started = request(base, "/api/start", "POST", {"mode": "event_monument_12f"})
