@@ -92,6 +92,16 @@ def run_regular():
     h.floor.navigator.sync_from_minimap_graph(graph("right_map",regular_policy(h)))
     assert event_tag(h.floor.navigator,shot("right"),455,380)
     assert not event_tag(h.floor.navigator,shot("right"),200,800)
+    for policy in ("minimap_green_monsters","all_monsters"):
+        covered = graph("occluded_map",policy)
+        px,py = covered["player"]
+        assert abs(px-123)<=3 and abs(py-846)<=4, covered["player"]
+        if policy=="minimap_green_monsters":
+            h.floor.navigator.reset(5)
+            h.floor.navigator.sync_from_minimap_graph(covered)
+            assert event_tag(h.floor.navigator,shot("occluded_room"),352,453)
+            assert not event_tag(h.floor.navigator,shot("occluded_room"),673,453)
+    print("[PASS] 绿边怪遮挡头像仍能定位角色，右侧金箱不在攻击范围")
     # 以斯拉第 2 层左右石台外观几乎相同。实际已跨台，但相位相关给出零平移。
     from custom.floor_explore import ExploreNormalFloorAct
     from unittest.mock import Mock

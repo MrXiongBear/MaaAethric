@@ -606,6 +606,7 @@ def render_shift_debug_image(
 def detect_minimap_player(
     image: np.ndarray,
     templates_dir: Optional[Path | str] = None,
+    *, regular=False,
 ) -> dict[str, Any]:
     """在小地图面板内定位玩家头像，返回玩家站位坐标（面板像素坐标系）。"""
     img = ensure_720p(image)
@@ -631,6 +632,24 @@ def detect_minimap_player(
 
     res = cv2.matchTemplate(panel, tpl, cv2.TM_CCOEFF_NORMED)
     _, score, _, loc = cv2.minMaxLoc(res)
+    if regular and score < .65:
+        # 怪物挡住头像时，石砖的整头像得分可能更高。用露出的法杖独立交叉定位。
+        # 两帧法杖动画的左上角到头像模板左上角均为 (+12,+17)。
+        from custom.regular import _template
+        best = .78
+        for name in ("regular_staff0","regular_staff1"):
+            staff = _template(name)
+            if staff is None:
+                continue
+            _, strength, _, (sx,sy) = cv2.minMaxLoc(cv2.matchTemplate(panel,staff,cv2.TM_CCOEFF_NORMED))
+            if strength < best:
+                continue
+            x,y = sx+12,sy+17
+            if x+4 > res.shape[1] or y+4 > res.shape[0]:
+                continue
+            _, face, _, (u,v) = cv2.minMaxLoc(res[y-3:y+4,x-3:x+4])
+            if player_score_accepted(face):
+                loc, score, best = (x-3+u,y-3+v), face, strength
     if not player_score_accepted(float(score)):
         return {"player": None, "score": float(score), "reason": f"玩家模板命中过低 score={score:.3f}"}
 
@@ -933,7 +952,7 @@ def extract_minimap_platform_graph(
         return best_pid
 
     monsters_info = detect_minimap_green_monsters(img, full_panel=bool(regular_policy))
-    player_info = detect_minimap_player(img, templates_dir)
+    player_info = detect_minimap_player(img, templates_dir, regular=bool(regular_policy))
     player_xy = player_info["player"]
     player_pid = _map_point_to_platform(player_xy) if player_xy is not None else None
 
