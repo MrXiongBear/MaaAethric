@@ -750,8 +750,6 @@ def main() -> int:
         help="运行桌面 GUI 薄壳自检（HTTP 接口 / 配置隔离 / 子进程启停 / 关窗无心跳自动清理）",
     )
     parser.add_argument("--test-raid", action="store_true", help="离线回放本地副本")
-    parser.add_argument("--allow-redline-defeat", action="store_true",
-                        help="本地副本允许一次压血战败，复活后换目标")
     parser.add_argument("--test-all", action="store_true", help="依次运行全部单模块单元测试")
     parser.add_argument("--one-round", action="store_true", help="实机只跑一轮，切换到第 2 轮时停止")
     parser.add_argument("--probe-live", action="store_true", help="连接实机 MuMu 12 探测分辨率与实时画面自检")
@@ -824,10 +822,6 @@ def main() -> int:
 
     from tests.runner import run_selected
     raid = config["mode_id"] == LOCAL_RAID
-    if args.allow_redline_defeat:
-        if not raid:
-            return 2
-        config["mode"]["allow_redline_defeat"] = True
     if raid and (args.open_once or args.clear_once or args.reset_state or args.one_round):
         print("本地副本不接受纪念碑专用指令。")
         return 2

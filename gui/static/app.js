@@ -314,19 +314,15 @@ function showMode() {
   $('.progress').hidden = local;
   $('#btn-open-once').hidden = local;
   $('#raid-panel').hidden = !local;
-  if (!local) $('#raid-redline').checked = false;
   if (local) {
     const live = runner?.running && runner.kind === 'bot';
-    $('#raid-redline').disabled = !!runner?.running;
-    if (live) $('#raid-redline').checked = runner.argv.includes('--allow-redline-defeat');
-    else if (state.wasRaiding) $('#raid-redline').checked = false;
-    state.wasRaiding = live;
     const data = live && !(raid?.started >= runner.started_at - 1) ? {} : raid || {};
     $('#raid-phase').textContent = live ? data.phase || '准备' : data.updated ? '上次记录' : '';
     for (const key of ['wins', 'losses', 'potions']) {
       $('#raid-' + key).textContent = data[key] || 0;
     }
-    $('#raid-target').textContent = data.target || '纪念碑公会周边';
+    const where = data.area && data.target ? data.area + ' · ' : '';
+    $('#raid-target').textContent = where + (data.target || '纪念碑公会周边');
     $('#raid-count').textContent = (live ? '已进场 ' + (data.fights || 0) + ' · ' : '') +
       ($('#raid-limit').valueAsNumber === 0 ? '持续巡查' : '0 不限');
     const record = data.records?.[data.target];
@@ -579,12 +575,10 @@ async function startBot() {
     return;
   }
   try {
-    const redline = mode === 'local_raid' && $('#raid-redline').checked;
     const plan = readPlan(mode === 'local_raid');
     if (!plan) return;
-    await api('/api/start', { method: 'POST', body: { mode, redline, plan } });
+    await api('/api/start', { method: 'POST', body: { mode, plan } });
     state.plans[mode] = plan;
-    $('#raid-redline').checked = false;
     toast('挂机已启动', 'ok');
     pollStatus();
   } catch (err) {

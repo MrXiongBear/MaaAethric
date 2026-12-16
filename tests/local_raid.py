@@ -139,32 +139,32 @@ def run_local_raid():
 
     first, ward, high = (frames[k] for k in ("first_turn","hpward","fort5"))
     assert first.ready() and first.number(699) == ward.number(699) == 1
-    assert choose_turn(first,mode,set(),False)[0] == "欧坦尼护盾"
-    assert choose_turn(ward,mode,set(),False)[0] != "狂暴"
-    assert choose_turn(high,mode,set(),False)[0] == "狂暴"
-    assert choose_turn(high,mode,set(),True)[0] != "狂暴"
+    assert choose_turn(first,mode,set())[0] == "欧坦尼护盾"
+    assert choose_turn(ward,mode,set())[0] != "狂暴"
+    assert choose_turn(high,dict(mode,allow_redline_defeat=True),set())[0] != "狂暴"
+    assert choose_turn(high,mode,set())[0] != "狂暴"
     low = copy(high)
     low.words = [(("949" if abs(x-189)<32 and abs(y-699)<11 else t),x,y)
                  for t,x,y in high.words]
     assert low.number(699) == 949
-    assert choose_turn(low,dict(mode,allow_redline_defeat=False),{"狂暴"},False)[1] == "低血保护"
-    assert choose_turn(low,dict(mode,allow_redline_defeat=True),set(),False)[0] == "狂暴"
+    assert choose_turn(low,dict(mode,allow_redline_defeat=False),{"狂暴"})[1] == "低血保护"
+    assert choose_turn(low,dict(mode,allow_redline_defeat=True),set())[0] != "狂暴"
     assert frames["skills"].at("狂暴") and not frames["skills"].ready()
     for label in ("流血","中毒","出血","燃烧","厄运"):
-        assert choose_turn(extra(first,(label,282,423)),mode,set(),False) == ("小魔力药水",label)
+        assert choose_turn(extra(first,(label,282,423)),mode,set()) == ("小魔力药水",label)
         assert not extra(ward,(label,580,413),(label,290,187)).damage(mode["damage_statuses"])
     for k in ("wilt","rot","burn"):
         f = frames[k]
-        assert f.ready() and choose_turn(f,mode,set(),True)[0] == "小魔力药水", k
+        assert f.ready() and choose_turn(f,mode,set())[0] == "小魔力药水", k
         assert f.potion(quick=True), k
     assert frames["burn"].number(699) == 1
     assert frames["items_settled"].potion() and not frames["items_settled"].potion(True)
     assert frames["overlap"].potion() and not frames["overlap"].potion(True)
     empty = Frame(ward.im,[])
-    assert choose_turn(empty,mode,set(),False)[0] == "停机"
+    assert choose_turn(empty,mode,set())[0] == "停机"
     assert not extra(empty,("小魔力药水",520,877)).potion(True)
     assert not extra(empty,("大魔力药水",264,881)).potion(True)
-    print("  [本地副本] 1 血、护盾、压血、模拟流血中毒、实拍枯萎腐败燃烧、小蓝瓶核对通过")
+    print("  [本地副本] 1 血、护盾、不主动压血、模拟流血中毒、实拍枯萎腐败燃烧、小蓝瓶核对通过")
 
     bot.data["potions"] = mode["max_potions"]
     try:

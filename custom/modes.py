@@ -76,8 +76,6 @@ def load_mode(base_dir: Path | str, mode_id: Optional[str] = None) -> dict[str, 
                            ("max_defeats", 5), ("max_potions", 500)):
             if type(data.get(key)) is not int or not (0 if key=="max_fights" else 1) <= data[key] <= limit:
                 raise ValueError(f"本地副本 {key} 超出范围")
-        if type(data.get("allow_redline_defeat")) is not bool:
-            raise ValueError("本地副本压血开关配置有误")
         if type(data.get("side_patrol",False)) is not bool:
             raise ValueError("公会两侧巡查开关配置有误")
         route = data.get("patrol")

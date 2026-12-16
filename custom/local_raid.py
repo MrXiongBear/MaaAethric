@@ -26,8 +26,8 @@ CENTRE = "公会周边"
 SWEEP_DONE = "本轮公会周边巡查结束"
 
 
-def choose_turn(frame, mode, used, redline_used):
-    """未知回合绝不出招。危险状态先于护盾、增益和压血。"""
+def choose_turn(frame, mode, used):
+    """未知回合绝不出招。危险状态先于护盾和增益。"""
     dot = frame.damage(mode["damage_statuses"])
     if dot:
         return ("停机" if dot == "状态栏不明" else "小魔力药水"), dot
@@ -36,14 +36,12 @@ def choose_turn(frame, mode, used, redline_used):
         return "停机", "血量不明"
     if mp is not None and mp < 220:
         return "小魔力药水", "补充魔力"
-    if "狂暴" in used and hp <= 1500 and not mode["allow_redline_defeat"]:
+    if "狂暴" in used and hp <= 1500:
         return "小魔力药水", "低血保护"
     if not ward or not frame.at("回合",(235,275,428,684)):
         return "欧坦尼护盾", "开盾"
     if ward < 45000:
         return "护盾转移", "恢复护盾"
-    if hp > 1 and "狂暴" not in used and not redline_used and (hp > 1500 or mode["allow_redline_defeat"]):
-        return "狂暴", "逐回合压血"
     for buff in ("魔像的坚韧","斯卡蒂的呼召","飞龙之速","飞龙之歌","魔法增幅"):
         if buff not in used and mp and mp > 450:
             return buff, "强化"
@@ -61,7 +59,6 @@ class Raid:
         self.path = PROJECT_ROOT / "logs/smoke/raid"
         self.path.mkdir(parents=True, exist_ok=True)
         self.last = None
-        self.redline_used = False
         self.map = RaidMap()
         self.selected = None
         self.manage_notices = False
@@ -71,7 +68,6 @@ class Raid:
             prev = load_json_utf8(PROJECT_ROOT / "state/local_raid.json", {})
             if prev.get("run_id") == run_id():
                 self.data.update(prev)
-                self.redline_used = bool(prev["losses"] or prev.get("redline_used"))
                 if not self.unlimited:
                     self.deadline -= max(0, time.time()-prev["started"])
 
@@ -98,7 +94,7 @@ class Raid:
     def report(self, phase, message):
         if phase not in ("等待新怪","战败保护","等待冷却"):
             self.data.pop("retry_at",None)
-        self.data.update(phase=phase, message=message, updated=time.time(), redline_used=self.redline_used)
+        self.data.update(phase=phase, message=message, updated=time.time())
         save_json_utf8_nobom(PROJECT_ROOT / "state/local_raid.json", self.data)
         if phase in ("胜利", "战败", "公会", "进场", "战斗"):
             pulse("本地副本"+phase)
@@ -233,7 +229,6 @@ class Raid:
 
     def checkpoint(self):
         if run_id() or self.manage_notices:
-            self.data["redline_used"] = self.redline_used
             save_json_utf8_nobom(PROJECT_ROOT / "state/local_raid.json", self.data)
 
     def cast(self, f, skill):
@@ -268,7 +263,6 @@ class Raid:
         rec["wins" if result=="胜利" else "losses"] += 1
         self.data["in_fight"] = False
         if result == "战败":
-            self.redline_used = True
             self.map.respawn(self.last)
             print(f"[本地副本] 复活定位 · 相对公会起点偏移 {self.map.offset}",flush=True)
         self.report(result, "已确认回到麦若普斯")
@@ -287,13 +281,13 @@ class Raid:
                 return self.settle(f)
             if turn > self.mode["max_turns"]:
                 raise Uncertain("已到单场回合上限")
-            action, reason = choose_turn(f,self.mode,used,self.redline_used)
+            action, reason = choose_turn(f,self.mode,used)
             if action=="停机":
                 self.sleep(.45)
                 f = self.wait(lambda s:s.ready() or s.outcome(),"无法确认战斗画面",4)
                 if f.outcome():
                     return self.settle(f)
-                action,reason = choose_turn(f,self.mode,used,self.redline_used)
+                action,reason = choose_turn(f,self.mode,used)
                 if action=="停机":
                     raise Uncertain(reason+"，请保持状态文字展开")
             hp = f.number(699)
@@ -309,10 +303,8 @@ class Raid:
             else:
                 self.data.update(unchanged=0,last_skip=None)
             self.report("战斗", f"第 {turn} 回合 · 血量 {hp or '待确认'} · {reason} · {action}")
-            if hp == 1:
-                self.redline_used = True
-                if turn == 1:
-                    self.save("one_hp")
+            if hp == 1 and turn == 1:
+                self.save("one_hp")
             if action=="小魔力药水":
                 self.save("potion_turn")
                 self.use_potion(f)
@@ -320,7 +312,7 @@ class Raid:
                 self.cast(f,action)
                 used.add(action)
                 self.data["skills"] = sorted(used)
-            # 保留已消耗药水、已施放技能和本次压血保护，避免重启后重放。
+            # 保留已消耗药水、已施放技能，避免重启后重放。
             self.checkpoint()
             # 动画完成前不可重复点击。回合必须从亮到暗或出现结算。
             end = time.monotonic()+3
@@ -457,7 +449,14 @@ class Raid:
         atlas = self.locate_guild(center=True)
         gx,gy = atlas.guild_pin()
         if abs(gx-366)>20 or abs(gy-636)>20:
-            raise Uncertain("地图未聚焦公会，未选择落点")
+            self.report("导航","地图未聚焦，重新从列表核对一次公会位置")
+            atlas = self.locate_guild(center=True)
+            gx,gy = atlas.guild_pin()
+            if abs(gx-366)>20 or abs(gy-636)>20:
+                self.report("导航",f"公会位置不可靠，跳过{area}落点")
+                self.close()
+                self.wait(Frame.world,"未回到麦若普斯")
+                return False
         dx,dy = SIDE_OFFSETS[area]
         self.tap((gx+dx,gy+dy),.85)
         destination = self.wait(lambda s:s.field_travel() or s.guild_travel(),
@@ -544,7 +543,7 @@ class Raid:
     def cooldown(self, pt, name, seconds):
         spot = self.map.remember(pt,name,seconds)
         when = time.strftime("%H:%M:%S",time.localtime(time.time()+seconds))
-        self.report("冷却",f"{name} · 地图位置 {spot.xy} · {when} 再查，先找其他目标")
+        self.report("冷却",f"{spot.area} · {name} · 地图位置 {spot.xy} · {when} 再查，先找其他目标")
 
     def rest(self, phase, message, seconds):
         self.data["retry_at"] = time.time()+seconds
@@ -640,7 +639,7 @@ class Raid:
                     raise Uncertain("未同时确认本地副本标题、私人标记和进战按钮")
                 self.selected = pt
                 self.map.forget(pt)
-                self.data.update(target=name,turn=0,hp=None)
+                self.data.update(target=name,area=self.map.area,turn=0,hp=None,ward=None)
                 self.report("准备进场", name)
                 self.save("entry")
                 self.tap(f.enter(),1.25,1650)
@@ -676,11 +675,10 @@ def resume_local(bot, previous, frame):
             0 <= time.time()-previous.get("updated",0) <= 7200 and
             previous.get("turn",0)>0):
         raise Uncertain("当前战斗未能核对上次本地副本记录，请从麦若普斯地图启动")
-    bot.data.update(fights=1,target=target,turn=previous["turn"],hp=previous.get("hp"),
+    bot.data.update(fights=1,target=target,area=previous.get("area"),turn=previous["turn"],hp=previous.get("hp"),
                     unchanged=previous.get("unchanged",0),last_skip=previous.get("last_skip"),
                     skills=previous.get("skills",[]),in_fight=True,potions=previous.get("potions",0))
-    bot.redline_used = bool(previous.get("redline_used"))
-    bot.report("战斗",f"续打 {target}，保留回合、用药和压血保护")
+    bot.report("战斗",f"续打 {target}，保留回合和用药")
     return bot.fight(resume=True)
 
 

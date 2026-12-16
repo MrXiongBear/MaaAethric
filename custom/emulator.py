@@ -73,12 +73,17 @@ class MuMu:
         print(f"[托管] 正在启动 MuMu 实例 {self.index}", flush=True)
         self.control("launch")
         self.wait_for(lambda: self.info().get("is_android_started"), 110)
-        self.run(self.adb, "connect", self.address)
-        self.wait_for(lambda: self.run(self.adb, "-s", self.address, "shell",
-                                       "getprop", "sys.boot_completed") == "1", 45)
+        def android_ready(*args):
+            try:
+                self.run(self.adb, "connect", self.address)
+                return self.run(self.adb, "-s", self.address, "shell", *args)
+            except (RuntimeError, subprocess.TimeoutExpired):
+                # 模拟器已报告启动，ADB 仍可能离线几秒。沿用本次有上限的等待。
+                return ""
+        self.wait_for(lambda: android_ready("getprop", "sys.boot_completed") == "1", 45)
         self.control("app", "launch", "-pkg", GAME)
         def foreground():
-            acts = self.run(self.adb, "-s", self.address, "shell", "dumpsys", "activity", "activities")
+            acts = android_ready( "dumpsys", "activity", "activities")
             return any(GAME + "/" in row and "ResumedActivity" in row for row in acts.splitlines())
         self.wait_for(foreground, 40)
         print("[托管] 已确认游戏进入前台", flush=True)

@@ -35,7 +35,7 @@ BASE_DIR = GUI_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-APP_VERSION = "1.4.3"
+APP_VERSION = "1.4.4"
 STATIC_DIR = GUI_DIR / "static"
 STATE_DIR = BASE_DIR / "state"
 LOGS_DIR = BASE_DIR / "logs"
@@ -977,8 +977,6 @@ class Handler(BaseHTTPRequestHandler):
                     if not payload.get("temporary"):
                         plans[mode_id] = plan
                         write_json_atomic(prefs,plans)
-                if mode_id == "local_raid" and payload.get("redline") is True:
-                    argv.append("--allow-redline-defeat")
                 self._json({"ok": True, **_RUNNER.start(argv, "bot")})
                 return
             if path == "/api/stop":

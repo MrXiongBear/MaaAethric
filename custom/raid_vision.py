@@ -123,11 +123,13 @@ class Frame:
                     and "主菜单" not in self.text and match(self.im,"layers",(564,630,719,1100)))
 
     def notice_map(self):
-        # 顶栏可能把城名完全挡住。必须同时有底栏、地图图层和聊天/图鉴栏。
+        # 顶栏可能把城名完全挡住。必须同时有底栏、地图图层和侧栏。
         return bool(self.at("世界副本已完成",(0,0,365,118)) and
                     self.at("地图",(590,1175,715,1265),True) and
                     self.at("物品",(430,1175,578,1265),True) and
-                    (self.at("图鉴",(5,240,124,409)) or self.at("星光树",(5,360,122,530))) and
+                    (self.at("图鉴",(5,240,124,409)) or self.at("星光树",(5,360,122,530)) or
+                     (self.at("继续旅程",(0,395,132,634),True) and
+                      any(self.at(t,(198,25,530,125),True) for t in ("麦若普斯","麦若普斯之门")))) and
                     match(self.im,"layers",(564,630,719,1100)) and
                     not any(self.at(k) for k in ("主菜单","地图选项","本地副本活动","回到地图","更换职业")))
 

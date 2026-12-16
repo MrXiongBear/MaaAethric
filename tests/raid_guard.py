@@ -44,7 +44,7 @@ def run_raid_guard():
     mode=conf["mode"]
     assert f.ready() and f.number(699)==552 and f.boss_health()==(3591394,6564960)
     f.refine_status(read)
-    assert choose_turn(f,mode,{"欧坦尼护盾"},False)==("小魔力药水","厄运")
+    assert choose_turn(f,mode,{"欧坦尼护盾"})==("小魔力药水","厄运")
     # 12/15 的掉盾帧仍有厄运。只有图标和文字都消失，才允许按血量决定是否补盾。
     from copy import copy
     cleared = copy(f)
@@ -52,13 +52,13 @@ def run_raid_guard():
     assert cleared.damage(mode["damage_statuses"])=="厄运"
     cleared.im = f.im.copy()
     cleared.im[431:463,220:266] = 0
-    assert choose_turn(cleared,mode,{"欧坦尼护盾"},False)[0]=="欧坦尼护盾"
-    assert choose_turn(cleared,mode,{"狂暴"},False)[1]=="低血保护"
+    assert choose_turn(cleared,mode,{"欧坦尼护盾"})[0]=="欧坦尼护盾"
+    assert choose_turn(cleared,mode,{"狂暴"})[1]=="低血保护"
     mixed = shot("raid_route/doom_rot")
-    assert choose_turn(mixed,mode,set(),False)[0]=="小魔力药水"
+    assert choose_turn(mixed,mode,set())[0]=="小魔力药水"
     wet = shot("local_raid/wilt552")
     wet.refine_status(read)
-    assert choose_turn(wet,mode,set(),False)==("小魔力药水","枯萎")
+    assert choose_turn(wet,mode,set())==("小魔力药水","枯萎")
     bot.fight=Mock(return_value="胜利")
     bot.report=Mock()
     last=dict(target="南瓜头-无头骑士",turn=11,phase="暂停",updated=time.time(),potions=5,fights=1)
@@ -75,6 +75,18 @@ def run_raid_guard():
     world=shot("local_raid/guild")
     assert notice.notice_map() and not notice.world()
     assert not f.notice_map()
+    gate_banner=shot("raid_route/banner_gate")
+    assert gate_banner.notice_map() and gate_banner.world()
+    from custom.emulator import MuMu
+    vm=MuMu.__new__(MuMu)
+    vm.stopped=lambda: False
+    vm.index,vm.adb,vm.address="0","adb","127.0.0.1:16384"
+    vm.control=Mock()
+    vm.info=Mock(return_value={"is_android_started":True})
+    vm.run=Mock(side_effect=["",RuntimeError("offline"),"","1","","ResumedActivity com.avalon.rpg/"])
+    with __import__("unittest.mock").mock.patch("custom.emulator.time.sleep"):
+        vm.launch()
+    assert vm.control.call_count==2 and vm.run.call_count==6
     bot.read_frame=Mock(side_effect=[notice,second,world,world])
     bot.tap=Mock()
     bot.sleep=Mock()
