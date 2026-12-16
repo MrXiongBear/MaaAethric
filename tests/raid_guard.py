@@ -145,6 +145,8 @@ def run_raid_guard():
     assert not tracker.blocked((170,986))
     wrong = route("east143pin")
     assert not wrong.field_travel() and wrong.guild_travel()
+    gate = route("portal")
+    assert not gate.field_travel() and not gate.guild_pin() and not gate.guild_travel()
     for name,area,pin,dest,expected in (("west","公会西侧","atlas","target",(164,714)),
                                         ("east","公会东侧","map","pin4",(658,763))):
         atlas = route(name+"143"+pin)
@@ -158,6 +160,7 @@ def run_raid_guard():
         nav.tap = Mock()
         nav.read_frame = Mock(side_effect=[edge,drawer,jump,atlas,target,land,land])
         assert nav.visit_side(area) and nav.map.area==area
+        assert nav.tap.call_args_list[1].args[0]==(41,652)
         assert nav.tap.call_args_list[-2].args[0]==expected,nav.tap.call_args_list
         assert nav.tap.call_args_list[-1].args==((359,1056),2.4,1660)
         assert not Frame(target.im,target.items+[("购买",[210,840,80,30],1)]).field_travel()

@@ -223,7 +223,7 @@ class Frame:
             return self.at("纪念碑公会",(25,135,155,1160),True)
 
     def guild_pin(self):
-        if not self.on_travel_map() or self.travel_drawer() or self.at("旅行至此"):
+        if not self.on_travel_map() or self.travel_drawer() or self.at("旅行至此") or self.at("传送至此"):
             return None
         # 有雾或文字间距变宽时，整屏 OCR 会漏掉公会，改用实机字样定位。
         pt = self.at("纪念碑公会",(100,210,634,1080),True) or match(

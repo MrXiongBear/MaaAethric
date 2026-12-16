@@ -415,10 +415,11 @@ class Raid:
         if not center and f.guild_pin():
             return f
         if not f.travel_drawer():
-            if f.at("旅行至此"):
+            if f.at("旅行至此") or f.at("传送至此"):
                 raise Uncertain("世界地图有其他旅行详情，未点出发")
             self.report("公会","从地点列表定位纪念碑公会")
-            self.tap((28,700),.85)
+            # 麦若普斯之门可能盖在箭头正中，点实测无遮挡的右上沿。
+            self.tap((41,652),.85)
         f = self.wait(Frame.guild_row,"地点列表没有确认纪念碑公会，未选择其他地点")
         self.tap(f.guild_row(),1.9)
         f = self.wait(lambda s:s.travel_drawer() or s.guild_pin(),"未确认公会地图或地点列表")
