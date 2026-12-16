@@ -129,6 +129,22 @@ def run_raid_guard():
     assert not f.notice_map()
     gate_banner=shot("raid_route/banner_gate")
     assert gate_banner.notice_map() and gate_banner.world()
+    town_banner=shot("raid_route/banner_town")
+    assert "麦若普斯" not in town_banner.text and town_banner.world() and town_banner.notice_map()
+    for keep_out in ("继续旅程","物品","地图","世界副本已完成"):
+        assert not Frame(town_banner.im,[i for i in town_banner.items if keep_out not in i[0]]).notice_map()
+    no_town=town_banner.im.copy()
+    no_town[16:132,240:475]=0
+    assert not Frame(no_town,town_banner.items).notice_map()
+    settlement=Raid(conf)
+    settlement.manage_notices=True
+    settlement.data.update(in_fight=True,target="南瓜头-无头骑士",fights=2,wins=1)
+    settlement.tap,settlement.sleep,settlement.save,settlement.report=Mock(),Mock(),Mock(),Mock()
+    settlement.read_frame=Mock(side_effect=[town_banner,world,world,world])
+    assert settlement.settle(shot("local_raid/sam6"))=="胜利"
+    assert settlement.data["wins"]==2 and not settlement.data["in_fight"]
+    assert settlement.tap.call_count==2 and settlement.tap.call_args.args[0]==(657,60)
+    print("[PASS] 胜利回图地名被遮挡时核对城名图像、侧栏和通知，缺一拒点，结算只记一次")
     from custom.emulator import MuMu
     vm=MuMu.__new__(MuMu)
     vm.stopped=lambda: False

@@ -111,10 +111,13 @@ class Frame:
             x,y = point
             return self.at("点击进入",(x-90,y+10,x+90,y+80),True)
 
+    def town_marker(self):
+        return match(self.im,"town",(240,16,475,132),.87)
+
     def world(self):
         if DAILY_REWARD_TITLE in self.text:
             return False
-        town = self.at("麦若普斯", (190,25,535,124)) or match(self.im,"town",(240,16,475,132),.87)
+        town = self.at("麦若普斯", (190,25,535,124)) or self.town_marker()
         # 远离公会时入口标签会压在城名上。要求完整地点和入口，且图鉴栏、底栏、图层都仍在。
         if not town and self.at("图鉴",(5,240,124,409),True):
             town = self.guild_tag()
@@ -129,7 +132,8 @@ class Frame:
                     self.at("物品",(430,1175,578,1265),True) and
                     (self.at("图鉴",(5,240,124,409)) or self.at("星光树",(5,360,122,530)) or
                      (self.at("继续旅程",(0,395,132,634),True) and
-                      any(self.at(t,(198,25,530,125),True) for t in ("麦若普斯","麦若普斯之门")))) and
+                      (any(self.at(t,(198,25,530,125),True) for t in ("麦若普斯","麦若普斯之门"))
+                       or self.town_marker()))) and
                     match(self.im,"layers",(564,630,719,1100)) and
                     not any(self.at(k) for k in ("主菜单","地图选项","本地副本活动","回到地图","更换职业")))
 
