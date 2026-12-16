@@ -92,6 +92,25 @@ def run_regular():
     h.floor.navigator.sync_from_minimap_graph(graph("right_map",regular_policy(h)))
     assert event_tag(h.floor.navigator,shot("right"),455,380)
     assert not event_tag(h.floor.navigator,shot("right"),200,800)
+    # 以斯拉第 2 层左右石台外观几乎相同。实际已跨台，但相位相关给出零平移。
+    from custom.floor_explore import ExploreNormalFloorAct
+    from unittest.mock import Mock
+    explore = ExploreNormalFloorAct(h)
+    for change, check in ((.181,True),(.003,False)):
+        nav = h.floor.navigator
+        nav.reset(2)
+        nav.sync_from_minimap_graph(graph("f2greenMap",regular_policy(h)))
+        h.floor.relocalize_pending = False
+        shift = dict(moved=False,mask_ratio=change,reason="无平移")
+        with patch("custom.floor_explore.wait_scene_steady",return_value=room), patch(
+                "custom.floor_explore.detect_background_shift",return_value=shift), patch(
+                "custom.floor_explore.render_shift_debug_image"), patch("custom.floor_explore.save_image_unicode"):
+            explore._step_direction(Mock(),room,"left")
+        assert h.floor.relocalize_pending is check and nav.steps_taken == 0
+        if check:
+            assert not event_tag(nav,shot("f2greenst"),391,325)
+            assert nav.last_player_mm_xy is None and not nav.minimap_verified_clear
+    print("[PASS] 相似石台位移不明先核图，真实撞墙封边，不沿用旧位置选怪")
     from custom.screen_state import RoomFloorReco
     from custom.vision_utils import parse_room_floor
     assert parse_room_floor(["房间ⅡOF13"]) == (11,13)

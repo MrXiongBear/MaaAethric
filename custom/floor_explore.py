@@ -26,6 +26,7 @@ from custom.screen_state import exit_monument_room_or_abort, find_press_to_fight
 from custom.vision_utils import (
     CHEST_CLICK_POINTS,
     DPAD_CLICK_POINTS,
+    SHIFT_MIN_RATIO,
     detect_background_shift,
     detect_dpad_passable,
     detect_minimap_green_monsters,
@@ -1027,14 +1028,18 @@ class ExploreNormalFloorAct(CustomAction):
             nav.mark_step_blocked(direction)
             if nav.has_platform_graph():
                 nav.mark_platform_edge_blocked(nav.current_platform_id, direction)
-                # SPEED-3：撞墙只是该方向不可通行，封边后由石台 BFS 绕行即可，不再为此开小地图；
-                # 只有幻影回弹（净位移为 0，权威位置可能已错）才需要立刻开图校偏。
-                if bounced:
+                # 以斯拉普通碑相邻石台外形相同，背景变化 18.1% 却测出零平移。
+                # 保留封边与步数保护，先核图，不能拿上个石台的位置投影怪物标签。
+                uncertain = self.hub.regular_policy and shift["mask_ratio"] >= SHIFT_MIN_RATIO
+                if bounced or uncertain:
                     self.hub.floor.relocalize_pending = True
+                    if self.hub.regular_policy:
+                        nav.last_player_mm_xy = None
+                        print("[Explore] 落点未确认，下一步先开小地图核对位置")
             loc_desc = f"石台 P{nav.current_platform_id}" if nav.has_platform_graph() else f"坐标 {nav.pos}"
             print(
-                f"[Explore] 方向 {direction} 未发生真实位移：{shift['reason']}；"
-                f"标记该边受阻，保持 {loc_desc}（连续受阻 {nav.blocked_streak} 次）"
+                f"[Explore] 方向 {direction} 未确认位移：{shift['reason']}；"
+                f"暂时封锁 {loc_desc} 该方向（连续受阻 {nav.blocked_streak} 次）"
             )
             save_image_unicode(
                 self.hub.project_root / "logs" / "smoke" / "live_shift_blocked.png",
