@@ -332,6 +332,12 @@ class PressToFightConfirmAct(CustomAction):
             self.hub.battle.press_to_fight_not_ready_streak = 0
             return True
 
+        if self.hub.floor.required_guard:
+            from custom.regular import confirmed_guard
+            read = lambda im: run_ocr_items(context, im, roi=(0, 0, 720, 1280))
+            if not confirmed_guard(read(img_pre)):
+                return unknown_modal(self.hub, img_pre, read, "未确认守卫挡住出口，取消进战")
+            print("[PressToFight] 已核对必须击败的出口守卫")
         if box is None:
             box = find_press_to_fight_button(context, img_pre)
         if box is None:
@@ -601,6 +607,9 @@ class CombatVictoryContinueAct(CustomAction):
             return False
         if not found:
             return unknown_modal(self.hub, img, lambda frame: run_ocr_items(context, frame), "胜利页未找到继续")
+        if self.hub.floor.required_guard:
+            self.hub.floor.exit_unlocked = True
+            self.hub.floor.required_guard = False
         self.hub.floor.relocalize_pending = True
         self.hub.floor.navigator.recent_step_frames.clear()
         self.hub.floor.prev_step_frame = None

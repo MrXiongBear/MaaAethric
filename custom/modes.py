@@ -21,6 +21,7 @@ from typing import Any, Optional
 # 默认模式：直接双击 start.cmd 等价于 --mode event_monument_12f
 DEFAULT_MODE: str = "event_monument_12f"
 LOCAL_RAID = "local_raid"
+REGULAR = "regular_monument_mixed"
 
 MODES_DIRNAME: str = "modes"
 USER_OVERRIDE_FILENAME: str = "user.json"
@@ -39,7 +40,7 @@ REQUIRED_KEYS: tuple[str, ...] = (
 KNOWN_ENTRY_CARDS: tuple[str, ...] = ("event_lower", "default_upper")
 
 # 预留的扩展位说明（未来实现时在 custom/ 里加模块并在 register_all_custom_components 注册）
-RESERVED_MODES: tuple[str, ...] = ("regular_monument_mixed", "tower", "wrb")
+RESERVED_MODES: tuple[str, ...] = ("tower", "wrb")
 
 
 def modes_dir(base_dir: Path | str) -> Path:
@@ -74,6 +75,8 @@ def load_mode(base_dir: Path | str, mode_id: Optional[str] = None) -> dict[str, 
             raise ValueError("本地副本模式标识不匹配")
         for key, limit in (("max_fights", 60), ("max_minutes", 180), ("max_turns", 500),
                            ("max_defeats", 5), ("max_potions", 500)):
+            if key == "max_potions" and key in data and data[key] is None:
+                continue
             if type(data.get(key)) is not int or not (0 if key=="max_fights" else 1) <= data[key] <= limit:
                 raise ValueError(f"本地副本 {key} 超出范围")
         if type(data.get("side_patrol",False)) is not bool:
@@ -189,8 +192,8 @@ def validate_plan(mode, plan):
     if mode["mode_id"] == LOCAL_RAID:
         if "potion_limit" in plan:
             bottles = plan["potion_limit"]
-            if type(bottles) is not int or not 0 <= bottles <= mode["max_potions"]:
-                raise ValueError("本次药水上限只能收紧，不能超过模式设置")
+            if type(bottles) is not int or not 0 <= bottles <= (mode["max_potions"] or 500):
+                raise ValueError("本次药水上限需在 0 到 500 之间且不能超过模式设置")
             options["potion_limit"] = bottles
         if "duration_minutes" in plan:
             minutes = plan["duration_minutes"]
@@ -200,6 +203,13 @@ def validate_plan(mode, plan):
         if not 0 <= limit <= 60 or set(plan) != {"limit", *options}:
             raise ValueError("本地副本请填写 0 至 60 场，0 表示持续巡查")
         return {"limit":limit, **options}
+    if mode["mode_id"] == REGULAR:
+        monsters = plan.get("monsters", "all")
+        if monsters not in ("all", "event"):
+            raise ValueError("请选择全部打或只打活动怪")
+        options["monsters"] = monsters
+    elif "monsters" in plan:
+        raise ValueError("怪物筛选仅限普通纪念碑")
     if "unit" in plan:
         if plan["unit"] not in ("entries", "rounds"):
             raise ValueError("纪念碑单位无效")
@@ -222,6 +232,8 @@ def apply_plan(config, plan):
         if "potion_limit" in plan:
             config["mode"]["max_potions"] = plan["potion_limit"]
     else:
+        if config["mode_id"] == REGULAR:
+            config["mode"]["clear_policy"] = "all_monsters" if plan["monsters"] == "all" else "minimap_green_monsters"
         routes = plan["routes"]
         rounds = plan.get("unit") == "rounds"
         config["monument"].update(monument_order=list(routes), entry_limit=0 if rounds else plan["limit"],

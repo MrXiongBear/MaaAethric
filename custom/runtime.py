@@ -45,6 +45,9 @@ class SessionContext:
 
 @dataclass(slots=True)
 class FloorContext:
+    continued_room: bool = False
+    required_guard: bool = False
+    exit_unlocked: bool = False
     result_pixels: bytes | None = field(default=None, repr=False)
     result_items: tuple = field(default=(), repr=False)
     opens_without_progress: int = 0
@@ -124,6 +127,7 @@ class RuntimeHub:
         self.floor_step_warn: int = int(exp_cfg.get("floor_step_warn", 45))
         self.max_no_progress_steps: int = int(exp_cfg.get("max_no_progress_steps", 6))
         # 单层小地图开图硬上限：超过即判定寻路失效，改走「门口可见就过层 / 否则退塔」，杜绝 153 次空转
+        self.regular_policy = self.clear_policy if self.mode_id == "regular_monument_mixed" else None
         self.max_minimap_opens_per_floor: int = int(exp_cfg.get("max_minimap_opens_per_floor", 12))
         # 单层小地图开图计数：连续多少次开图既没击杀也没有效位移（这才是卡死信号，总数只做兜底）
         self.max_opens_without_progress: int = int(exp_cfg.get("max_opens_without_progress", 6))

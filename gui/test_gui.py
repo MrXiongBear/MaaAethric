@@ -309,7 +309,11 @@ def _run_isolated_gui_selftest() -> int:
         check(any(m["id"] == "local_raid" and m.get("available") for m in modes["modes"]),
               "本地副本可独立选择")
         check(isinstance(status.get("raid"), dict), "本地副本进度独立返回")
-        check(len(modes.get("reserved") or []) == 3, "/api/modes 返回 3 个预留模式")
+        check({m["id"] for m in modes.get("reserved", [])} == {"tower","wrb"},
+              "/api/modes 只保留爬塔和世界首领两个预留模式")
+        check(any(m["id"]=="regular_monument_mixed" and m.get("available") and
+                  m.get("expected_floors")==13 for m in modes["modes"]),
+              "普通纪念碑已开放，层数为 13")
 
         # 2) 配置读写隔离
         code, cfg = request(base, "/api/config")

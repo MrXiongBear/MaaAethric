@@ -1,0 +1,22 @@
+{
+  "mode_id": "regular_monument_mixed",
+  "display_name": "13 层普通纪念碑",
+  "description": "普通纪念碑，可选全部打或只打活动怪，末层挑战头目。",
+  "expected_floors": 13,
+  "entry_card": "default_upper",
+  "clear_policy": "all_monsters",
+  "drawer_entry": true,
+  "cooldown_seconds": 3600,
+  "monument_order": [
+    "瓦肯纪念碑",
+    "以斯拉纪念碑",
+    "索尔纪念碑",
+    "狄蜜特纪念碑"
+  ],
+  "four_paths": [
+    "野兽之路",
+    "战士之路",
+    "法师之路",
+    "盗贼之路"
+  ]
+}

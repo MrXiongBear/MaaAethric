@@ -109,6 +109,27 @@ def find_enter_button_point(items: list[tuple[str, list[int], float]]) -> Option
     return None
 
 
+def regular_controls(items):
+    """实机单卡的钥匙与长按同一行。双卡只认默认模式文字，不从下卡猜偏移。"""
+    words = [(t.replace(" ", ""), int(x+w/2), int(y+h/2))
+             for t,(x,y,w,h),_ in items]
+    if not any("大纪念碑" in t for t,_,_ in words):
+        return None, None
+    card = next(((x,y) for t,x,y in words if "默认模式" in t and 250 < y < 960), None)
+    btn = next(((x,y) for t,x,y in words if t=="长按进入" and 320<x<700 and 470<y<1165), None)
+    if not btn:
+        return card, None
+    if card and card[1] < btn[1]:
+        return card, btn
+    # 只凭正文里的「活动」无法区分单双卡。
+    if (not card and not find_lower_card_text_point(items)
+            and any("攻略奖励" in t for t,_,_ in words)
+            and any("钥匙" in t and x<btn[0] and abs(y-btn[1])<45 for t,x,y in words)
+            and btn[1] < 920):
+        return None, btn
+    return None, None
+
+
 class SelectEventCardAndOpenAct(CustomAction):
     """阶段 1：在双选项界面按相对锚点定位选中下方活动卡片（不依赖黄框颜色、不写死活动名），
     并在全宽底部区域 (y=830..1160) 动态定位粉色「长按进入」按钮（兼容多行祝福偏移与免费/耗钥匙排版）。
@@ -276,12 +297,6 @@ class SelectEventCardAndOpenAct(CustomAction):
         if card_y is None:
             return None
 
-        # 模式层 `entry_card`：event_lower=下方活动卡（v1.0 唯一实机验收过的策略）；
-        # default_upper=上方「大纪念碑·以默认模式进入」那张（预留给 13 层普通模式类玩法），
-        # 只做落点上移，未在实机上验收过，别在 12 层活动模式里打开。
-        if self.hub.entry_card == "default_upper":
-            card_y -= 140
-
         card_y = apply_card_select_offset(card_y, attempt, self.hub.session.card_select_offset_px)
         card_y = max(LOWER_CARD_Y_MIN, min(LOWER_CARD_Y_MAX, card_y))
         return (LOWER_CARD_CLICK_X, card_y)
@@ -302,6 +317,28 @@ class SelectEventCardAndOpenAct(CustomAction):
             if img0 is None:
                 if self.hub.should_stop():
                     return False
+                break
+            controls = run_ocr_items(context, img0, roi=(0, 0, 720, 1280))
+            upper, regular = regular_controls(controls)
+            if self.hub.entry_card == "default_upper":
+                if upper:
+                    ctrl.post_click(*upper).wait()
+                    if not self.hub.sleep(.65):
+                        return False
+                    img = ensure_720p(ctrl.post_screencap().wait().get())
+                    chosen, regular = regular_controls(run_ocr_items(context,img,roi=(0,0,720,1280)))
+                    if not chosen:
+                        break
+                if regular:
+                    print(f"[OpenMonument] 普通纪念碑，核对入口后长按 {regular}")
+                    ctrl_long_press(ctrl, *regular, lp_ms)
+                    return self.hub.sleep(2.6)
+                if self._enter_via_resume_button(context, ctrl, img0):
+                    return True
+                print("[OpenMonument] 未确认普通碑入口，取消长按")
+                break
+            if regular and not upper:
+                print("[OpenMonument] 当前仅有普通碑入口，请选择 13 层普通纪念碑")
                 break
             card_pt = self._compute_lower_card_center(context, img0, attempt)
             if card_pt is None:
@@ -397,7 +434,7 @@ class RecordTimerAndLeaveAct(CustomAction):
         # 绝不在普通模式里耗一整轮（007 轮次 3 就因此在瓦肯 13 层里空转了两小时）。
         if is_wrong_monument_mode(self.hub.floor.total_floors, self.hub.expected_floors):
             print(
-                f"[ModeCheck] 误进普通纪念碑模式（房间 {self.hub.floor.last_floor_num} OF {self.hub.floor.total_floors}，"
+                f"[ModeCheck] 进入的纪念碑层数不符（房间 {self.hub.floor.last_floor_num} OF {self.hub.floor.total_floors}，"
                 f"本模式应为 {self.hub.expected_floors} 层）→ 立即退塔，本次开启判失败并换下一座。"
             )
             save_image_unicode(

@@ -54,7 +54,7 @@ def pin_hits_bottom_button(x: int, y: int) -> bool:
 
 
 # ITEM-009 左侧地点抽屉：>` 展开，X 只关抽屉不关地图
-DRAWER_TOGGLE_PT: tuple[int, int] = (28, 700)
+DRAWER_TOGGLE_PT: tuple[int, int] = (41, 652)  # 避开公会旁压住箭头的传送门
 
 
 DRAWER_CLOSE_PT: tuple[int, int] = (360, 1195)

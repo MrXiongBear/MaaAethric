@@ -62,6 +62,7 @@ class Raid:
         self.map = RaidMap()
         self.selected = None
         self.manage_notices = False
+        self.pending_battle = None
         self.data = dict(fights=0, wins=0, losses=0, potions=0, turn=0, hp=None, target="", records={},
                          phase="准备", message="", started=time.time(), run_id=run_id())
         if recovering():
@@ -94,7 +95,12 @@ class Raid:
     def report(self, phase, message):
         if phase not in ("等待新怪","战败保护","等待冷却"):
             self.data.pop("retry_at",None)
-        self.data.update(phase=phase, message=message, updated=time.time())
+        if self.pending_battle and phase in ("暂停","停止"):
+            # 新任务首次识别未通过时保留旧任务的回合、原始时间和药量，不延长可接管时限。
+            self.data.update(self.pending_battle)
+            self.data.update(phase=phase, message=message)
+        else:
+            self.data.update(phase=phase, message=message, updated=time.time())
         save_json_utf8_nobom(PROJECT_ROOT / "state/local_raid.json", self.data)
         if phase in ("胜利", "战败", "公会", "进场", "战斗"):
             pulse("本地副本"+phase)
@@ -208,7 +214,8 @@ class Raid:
         self.sleep(.7)
 
     def use_potion(self, f):
-        if self.data["potions"] >= self.mode["max_potions"]:
+        limit = self.mode["max_potions"]
+        if limit is not None and self.data["potions"] >= limit:
             raise Uncertain("已到小魔力药水使用上限")
         pt = f.potion(quick=True)
         if not pt:
@@ -295,7 +302,7 @@ class Raid:
             if action=="小魔力药水":
                 health = f.boss_health()
                 signature = [reason,hp,f.number(726),health[0] if health else None]
-                unchanged = health is not None and self.data.get("last_skip")==signature
+                unchanged = self.data.get("last_skip")==signature
                 self.data["unchanged"] = self.data.get("unchanged",0)+1 if unchanged else 0
                 if self.data["unchanged"]>=4:
                     raise Uncertain("连续四次用药后双方血量、魔力及状态均未变，停止消耗药水")
@@ -662,7 +669,10 @@ class Raid:
 
 def same_battle(previous, frame):
     target = previous.get("target","")
-    return bool(target and target!="本地副本" and frame.at(target,(0,115,332,211),True)
+    # 同一怪名在动画结束后可能被 OCR 多读一个尾部短横线，只容忍这个差异。
+    title = target.rstrip("-－")
+    match = any(t.rstrip("-－")==title for t,x,y in frame.words if 0<=x<=332 and 115<=y<=211)
+    return bool(title and title!="本地副本" and match
                 and previous.get("in_fight",True)
                 and previous.get("fights",0)==previous.get("wins",0)+previous.get("losses",0)+1)
 
@@ -675,6 +685,7 @@ def resume_local(bot, previous, frame):
             0 <= time.time()-previous.get("updated",0) <= 7200 and
             previous.get("turn",0)>0):
         raise Uncertain("当前战斗未能核对上次本地副本记录，请从麦若普斯地图启动")
+    bot.pending_battle = None
     bot.data.update(fights=1,target=target,area=previous.get("area"),turn=previous["turn"],hp=previous.get("hp"),
                     unchanged=previous.get("unchanged",0),last_skip=previous.get("last_skip"),
                     skills=previous.get("skills",[]),in_fight=True,potions=previous.get("potions",0))
@@ -694,12 +705,15 @@ def run_raid(config, probe=False):
         bot.manage_notices = True
         if not recovering():
             prev = load_json_utf8(PROJECT_ROOT / "state/local_raid.json",{})
+            if prev.get("in_fight"):
+                bot.pending_battle = prev
             frame = bot.see()
             if frame.ready():
                 resume_local(bot,prev,frame)
                 if bot.mode["max_fights"] == 1:
                     finish("本地副本场数已完成")
                     return 0
+            bot.pending_battle = None
         if recovering() and bot.data["fights"]:
             f = bot.wait(lambda s: s.ready() or s.outcome() or s.world() or s.hall_exit(True),
                          "重启后未确认游戏画面", 35)

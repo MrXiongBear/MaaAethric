@@ -1,0 +1,135 @@
+"""以斯拉普通碑实机回放。测试计数只写临时目录。"""
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from custom.engine import build_maa_engine, load_config, ocr_screen_items, PROJECT_ROOT
+from custom.floor_explore import MonsterTagReco
+from custom.mock_controller import MockScreenshotController
+from custom.modes import apply_plan, validate_plan, REGULAR
+from custom.monument_entry import regular_controls
+from custom.runtime import RuntimeHub
+from custom.screen_state import classify_screen_state
+from custom.vision_utils import imread_utf8, parse_minimap_navigation, select_best_chest
+
+
+def run_regular():
+    cfg = load_config(REGULAR)
+    name = "以斯拉纪念碑"
+    plan = dict(routes={name:"野兽之路"},limit=1)
+    assert validate_plan(cfg["mode"],plan)["monsters"] == "all"
+    for mode, value in [(REGULAR,"other"),("event_monument_12f","all")]:
+        try:
+            validate_plan(load_config(mode)["mode"],dict(plan,monsters=value))
+        except ValueError:
+            continue
+        raise AssertionError("不合法的清怪范围")
+    with TemporaryDirectory() as tmp:
+        state = RuntimeHub(tmp,cfg).state
+        state.begin_session()
+        assert not state.mark_monument_completed(name,12,12)
+        assert not state.mark_monument_completed(name,12,13)
+        assert state.mark_monument_completed(name,13,13)
+        assert not state.mark_monument_completed(name,13,13)
+    apply_plan(cfg,dict(plan,monsters="event"))
+    ctrl = MockScreenshotController()
+    _,_,t,h = build_maa_engine(cfg,ctrl)
+    def shot(n):
+        return imread_utf8(PROJECT_ROOT/"resource/samples/regular"/(n+".png"))
+    def read(a):
+        return ocr_screen_items(t,h,a)
+    assert h.expected_floors==13 and h.regular_policy=="minimap_green_monsters"
+    door=shot("door")
+    items=read(door)
+    card, btn=regular_controls(items)
+    assert not card and 630 < btn[1] < 690
+    assert regular_controls([i for i in items if "钥匙" not in i[0]]) == (None,None)
+    ctrl.set_image(door)
+    t.post_task("TestSelectEventCard").wait()
+    holds=[e for e in ctrl.events if e.kind=="long_press"]
+    assert len(holds)==1 and abs(holds[0].y-btn[1])<10
+    assert not [e for e in ctrl.events if e.kind=="click"]
+    h.entry_card="event_lower"
+    ctrl.clear_events()
+    t.post_task("TestSelectEventCard").wait()
+    assert not [e for e in ctrl.events if e.kind=="long_press"]
+    room=shot("room150")
+    assert classify_screen_state(room,read(room),h.templates_dir)["floor"]==(1,13)
+    for filename, counts in [("f2greenMap",(3,4)),("f2whiteMap",(3,4)),("f3map150",(1,5))]:
+        im=shot(filename)
+        for policy,count in zip(("minimap_green_monsters","all_monsters"),counts):
+            g=parse_minimap_navigation(im,h.templates_dir,regular_policy=policy)
+            assert g["player"] and g["monster_count"]==count,(filename,g["monsters"])
+            if filename=="f3map150":
+                continue
+            h.sync_floor(2,13)
+            h.regular_policy=policy
+            h.floor.navigator.sync_from_minimap_graph(g,force_rebuild=True)
+            green=filename=="f2greenMap"
+            raw=shot("f2greenst" if green else "f2white")
+            words=read(raw)
+            with patch("custom.floor_explore.run_ocr_items",return_value=words):
+                hit=MonsterTagReco(h).analyze(None,SimpleNamespace(image=raw))
+            assert bool(hit)==(green or policy=="all_monsters"),(filename,policy,words)
+    from custom.regular import confirmed_guard
+    from custom.floor_explore import regular_policy
+    assert confirmed_guard(read(shot("greenEntry150")))
+    assert not confirmed_guard(read(shot("whiteEntry150")))
+    def graph(n, policy):
+        return parse_minimap_navigation(shot(n),h.templates_dir,regular_policy=policy)
+    h.regular_policy="minimap_green_monsters"
+    locked=graph("white_only",regular_policy(h))
+    assert locked["required_guard"] and len(locked["monsters"])==1
+    from custom.regular import event_tag
+    close=graph("adjacent",regular_policy(h))
+    assert close["required_guard"] and len(graph("adjacent","all_monsters")["monsters"])==3
+    assert len(graph("floor8","all_monsters")["monsters"])==3
+    h.floor.navigator.reset(8)
+    h.floor.navigator.sync_from_minimap_graph(close)
+    assert event_tag(h.floor.navigator,shot("edge"),391,190)
+    assert not event_tag(h.floor.navigator,shot("edge"),264,835)
+    h.floor.navigator.reset(9)
+    h.floor.navigator.sync_from_minimap_graph(graph("right_map",regular_policy(h)))
+    assert event_tag(h.floor.navigator,shot("right"),455,380)
+    assert not event_tag(h.floor.navigator,shot("right"),200,800)
+    from custom.screen_state import RoomFloorReco
+    from custom.vision_utils import parse_room_floor
+    assert parse_room_floor(["房间ⅡOF13"]) == (11,13)
+    for title, continued, expected in [("房间1OF13",False,10),("房间1OF13",True,11),("房间六OF13",True,11)]:
+        h.sync_floor(10,13)
+        h.floor.continued_room = continued
+        args = SimpleNamespace(image=room, custom_recognition_param='{"kind":"normal"}')
+        with patch("custom.screen_state.has_leave_room_button",return_value=True), patch(
+            "custom.screen_state.run_ocr_items",side_effect=[[(title,[],1)], [("开启之门",[],1)], []]):
+            assert RoomFloorReco(h).analyze(None,args).detail["current_floor"] == expected
+        assert h.floor.exit_unlocked
+        h.sync_floor(12,13)
+        assert not h.floor.exit_unlocked and not h.floor.continued_room
+    for sample in ("gate10","gate11"):
+        free = graph(sample,regular_policy(h))
+        assert free["open_gates"] and not free["monsters"] and not free["required_guard"]
+    assert not locked["open_gates"]
+    h.floor.exit_unlocked=True
+    assert not graph("white_only",regular_policy(h))["monsters"]
+    h.floor.exit_unlocked=False
+    unlocked=graph("open",regular_policy(h))
+    assert not unlocked["monsters"] and len(unlocked["open_gates"])==2
+    assert len(graph("white_only","all_monsters")["monsters"])==4
+    assert not graph("empty_chest","all_monsters")["monsters"]
+    assert len(graph("chest_and_two","all_monsters")["monsters"])==2
+    assert len(graph("floor7","all_monsters")["monsters"])==6
+    assert len(graph("floor7",regular_policy(h))["monsters"])==1
+    nav=h.floor.navigator
+    nav.reset(5)
+    nav.sync_from_minimap_graph(graph("chest_and_two","all_monsters"))
+    for expected in (False,True):
+        nav.sync_from_minimap_graph(graph("empty_chest","all_monsters"))
+        assert nav.minimap_verified_clear is expected
+    print("[PASS] 全白层只清一个必要门卫，有门不加打，第五层金箱排除与连续两帧确认")
+    print("[PASS] 13 层单卡、误入阻断、混合怪筛选、目标标签定位、末层只计一次")
+    for dy in (0,84,-56):
+        titles=[(title,[x,500+dy,95,36],.98) for title,x in
+                (("钥匙宝箱",90),("欧币宝箱",310),("华 丽宝箱",520))]
+        assert select_best_chest(titles,["钥匙","欧币"],offset_y=dy)["slot"]=="right"
+        assert select_best_chest(titles[:2],offset_y=dy)["slot"]=="left"
+    print("[PASS] 华丽优先、移位和普通宝箱回退（模拟识别文字）")

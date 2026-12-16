@@ -10,7 +10,7 @@ from custom.vision_utils import imread_utf8
 
 def run_raid_guard():
     conf = load_config("local_raid")
-    for invalid in (-1,True,101):
+    for invalid in (-1,True,501):
         try:
             apply_plan(conf,dict(limit=0,potion_limit=invalid))
             raise AssertionError("禁止提升药水上限")
@@ -18,7 +18,7 @@ def run_raid_guard():
             pass
     stricter = load_config("local_raid")
     apply_plan(stricter,dict(limit=0,potion_limit=94))
-    assert stricter["mode"]["max_potions"]==94 and conf["mode"]["max_potions"]==100
+    assert stricter["mode"]["max_potions"]==94 and conf["mode"]["max_potions"] is None
     rest = Raid(stricter)
     rest.report = Mock()
     remaining = []
@@ -62,6 +62,17 @@ def run_raid_guard():
     bot.fight=Mock(return_value="胜利")
     bot.report=Mock()
     last=dict(target="南瓜头-无头骑士",turn=11,phase="暂停",updated=time.time(),potions=5,fights=1)
+    dash=shot("raid_route/resume_dash")
+    from custom.local_raid import same_battle
+    assert dash.ready() and same_battle(last,dash)
+    assert not same_battle(dict(last,target="南瓜头"),dash)
+    from unittest.mock import patch
+    pending=Raid(conf)
+    pending.pending_battle=dict(last,in_fight=True)
+    with patch("custom.local_raid.save_json_utf8_nobom") as save:
+        pending.report("暂停","核对失败")
+        saved=save.call_args.args[1]
+        assert saved["potions"]==5 and saved["turn"]==11 and saved["updated"]==last["updated"]
     for bad in [dict(last,target="斯芬克斯"),dict(last,updated=0),dict(last,wins=1),dict(last,in_fight=False)]:
         try:
             resume_local(bot,bad,f)
@@ -193,7 +204,7 @@ def run_raid_guard():
     nav.explore = Mock(return_value="达到本次场数上限")
     assert nav.circuit()=="达到本次场数上限" and nav.explore.call_count==1
     print("[PASS] 东西两侧大地图定位、错城拒绝、半身冷却怪去重、三处轮巡与限次")
-    # 模拟连续同一帧，确认在第五次用药之前停下。读不到敌方血量时仍有总量上限。
+    # 模拟连续同一帧，确认在第五次用药之前停下。读不到敌方血量时仍检查重复。
     import numpy as np
     guard = Raid(conf)
     guard.report = guard.save = guard.sleep = guard.checkpoint = Mock()
@@ -205,7 +216,7 @@ def run_raid_guard():
     turn.number.side_effect = {699:1,726:1200,754:80000}.get
     turn.potion.return_value = (225,862)
     guard.wait = Mock(return_value=turn)
-    for initial, health, taps, reason in ((0,(6789,10000),4,"连续四次"), (99,None,1,"药水使用上限")):
+    for initial, health, taps, reason in ((0,(6789,10000),4,"连续四次"), (101,None,4,"连续四次")):
         guard.tap.reset_mock()
         guard.data["potions"] = initial
         turn.boss_health.return_value = health
@@ -215,4 +226,4 @@ def run_raid_guard():
         except Uncertain as exc:
             assert reason in str(exc), exc
         assert guard.data["potions"] == initial+taps and guard.tap.call_count == taps
-    print("[PASS] 四次无进展停止消耗，漏读怪物血量时仍限 100 瓶")
+    print("[PASS] 四次无进展停止消耗，默认可超过 100 瓶，漏读血量仍有保护")

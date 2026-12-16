@@ -173,7 +173,7 @@ function ensureRows(items) {
     row.dataset.name = it.name;
     row.innerHTML = '<th scope="row"></th><td><span class="status"><svg class="icon" aria-hidden="true"><use/></svg><span></span></span></td>'
       + '<td></td><td></td><td></td><td></td><td></td>';
-    const routes = state.plans?.event_monument_12f?.routes;
+    const routes = state.plans?.[state.monMode]?.routes;
     const label = document.createElement('label');
     label.className = 'stone-pick';
     const pick = document.createElement('input');
@@ -186,7 +186,7 @@ function ensureRows(items) {
     route.className = 'route-choice';
     route.setAttribute('aria-label', it.short + '路线');
     route.add(new Option('自动分配', ''));
-    for (const path of modeById('event_monument_12f')?.paths || []) route.add(new Option(path, path));
+    for (const path of modeById(state.monMode)?.paths || []) route.add(new Option(path, path));
     route.value = routes?.[it.name] || '';
     row.cells[2].append(route, document.createElement('span'));
     pick.addEventListener('change', syncPlan);
@@ -259,6 +259,7 @@ function readPlan(local) {
     toast('请至少勾选一座纪念碑', 'err');
     return null;
   }
+  if ($('#mode-select').value === 'regular_monument_mixed') options.monsters = $('#monster-filter').value;
   return {limit, routes, unit:$('#mon-unit').value, ...options};
 }
 
@@ -311,6 +312,22 @@ function showMode() {
     select.value = runner.argv[idx + 1];
   }
   const local = select.value === 'local_raid';
+  const filter = $('#monster-filter');
+  filter.hidden = select.value !== 'regular_monument_mixed';
+  filter.disabled = state.running;
+  if (!local && select.value && state.monMode !== select.value) {
+    state.monMode = select.value;
+    const plan = state.plans?.[state.monMode];
+    $('#mon-limit').value = plan?.limit ?? 0;
+    $('#mon-unit').value = plan?.unit ?? 'entries';
+    filter.value = plan?.monsters ?? 'all';
+    $('#monument-grid').replaceChildren();
+    if (state.monumentBase) {
+      ensureRows(state.monumentBase.items);
+      syncPlan();
+      paintRows();
+    }
+  }
   $('.progress').hidden = local;
   $('#btn-open-once').hidden = local;
   $('#raid-panel').hidden = !local;
@@ -437,8 +454,6 @@ async function loadCatalog() {
   if (!state.plans) {
     state.plans = data.plans || {};
     $('#raid-limit').value = state.plans.local_raid?.limit ?? modeById('local_raid')?.max_fights ?? 8;
-    $('#mon-limit').value = state.plans.event_monument_12f?.limit ?? 0;
-    $('#mon-unit').value = state.plans.event_monument_12f?.unit ?? 'entries';
   }
   fillModeSelects();
   showMode();
@@ -475,7 +490,7 @@ function briefEvent(line) {
   if ((m = text.match(/^\[FloorSummary\] 房间 (\d+) OF \d+ 结束.*用时=([\d.]+)s/))) {
     return ['过层', '第 ' + m[1] + ' 层结束，用时 ' + m[2] + ' 秒', 'is-ok'];
   }
-  if ((m = text.match(/点击活动怪标签「(.+?)」/))) return ['探索', '发现' + m[1], 'is-info'];
+  if ((m = text.match(/点击(?:活动|目标)怪标签「(.+?)」/))) return ['探索', '发现' + m[1], 'is-info'];
   if (text.includes('[Combat] 战斗胜利')) return ['战斗', '战斗胜利', 'is-ok'];
   if ((m = text.match(/命中优先级\[(.*?)\]，点选 (left|middle|right)/))) {
     const pos = {left:'左侧', middle:'中间', right:'右侧'}[m[2]];
@@ -625,7 +640,7 @@ function openMonumentDialog() {
 async function runOpenOnce(monument) {
   $('#modal-monument').close();
   try {
-    await api('/api/action/open-once', { method: 'POST', body: { monument } });
+    await api('/api/action/open-once', { method: 'POST', body: { monument, mode: $('#mode-select').value } });
     toast(`单碑测试已启动：${monument}`, 'ok');
     pollStatus();
   } catch (err) {

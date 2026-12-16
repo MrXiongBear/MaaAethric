@@ -260,10 +260,10 @@ def detect_dpad_passable(
     return result
 
 
-def detect_minimap_green_monsters(image: np.ndarray) -> dict[str, Any]:
+def detect_minimap_green_monsters(image: np.ndarray, *, full_panel=False) -> dict[str, Any]:
     """检测整层小地图界面中是否仍有带亮绿色描边的未打活动怪残留。"""
     img = ensure_720p(image)
-    x0, y0, w0, h0 = 45, 480, 630, 515
+    x0, y0, w0, h0 = 45, 480, 630, (653 if full_panel else 515)
     mm = img[y0 : y0 + h0, x0 : x0 + w0]
 
     b = mm[:, :, 0].astype(np.int32)
@@ -345,7 +345,7 @@ def parse_room_floor(texts: list[str]) -> Optional[tuple[int, int]]:
             # 「012」这类左侧补零读数按十进制还原
             return int(m.group(0).lstrip("0") or "0")
 
-        cur_f = _norm_digits(left)
+        cur_f = _norm_digits(left.replace("Ⅱ", "11"))
         tot_f = _norm_digits(right)
         if cur_f is None:
             continue
@@ -360,8 +360,9 @@ def parse_room_floor(texts: list[str]) -> Optional[tuple[int, int]]:
 def select_best_chest(
     ocr_items: list[tuple[str, list[int] | tuple[int, int, int, int], float]],
     priority_keywords: Optional[list[str]] = None,
+    *, offset_y: int = 0,
 ) -> dict[str, Any]:
-    """根据「砥砺前行」左/中/右三个宝箱上方标题 OCR，按 4 级优先级选择目标宝箱。
+    """根据「砥砺前行」左/中/右三个宝箱上方标题 OCR，优先华丽宝箱，再按以下顺序选择。
 
     优先级：
     1. 含「钥匙」
@@ -369,7 +370,7 @@ def select_best_chest(
     3. 含「材料」
     4. 以上均无 -> 直接选中间宝箱（middle）
     """
-    priorities = priority_keywords if priority_keywords is not None else ["钥匙", "欧币", "材料"]
+    priorities = ["华丽", *(priority_keywords if priority_keywords is not None else ["钥匙", "欧币", "材料"])]
     slots: dict[str, str] = {"left": "", "middle": "", "right": ""}
 
     for text, box, _score in ocr_items:
@@ -377,16 +378,16 @@ def select_best_chest(
         cx = x + w / 2.0
         cy = y + h / 2.0
         # 宝箱标题位于 y ∈ [465, 575] 区间
-        if not (465 <= cy <= 575):
+        if not (465 <= cy - offset_y <= 575):
             continue
         if "宝箱" not in text and len(text.strip()) < 2:
             continue
         if cx < 255:
-            slots["left"] += text.strip()
+            slots["left"] += "".join(text.split())
         elif cx <= 465:
-            slots["middle"] += text.strip()
+            slots["middle"] += "".join(text.split())
         else:
-            slots["right"] += text.strip()
+            slots["right"] += "".join(text.split())
 
     chosen_slot = "middle"
     matched_keyword = "兜底:中间"
@@ -410,7 +411,7 @@ def select_best_chest(
     }
 
 
-def detect_selected_chest_slot(image: np.ndarray) -> str:
+def detect_selected_chest_slot(image: np.ndarray, offset_y: int = 0) -> str:
     """检测「砥砺前行」界面当前被高亮放大选中的宝箱槽位（left / middle / right）。
 
     被选中的宝箱标题变为亮白色（位于 y ∈ [495, 540]）且箱体边框高亮放大。
@@ -425,7 +426,7 @@ def detect_selected_chest_slot(image: np.ndarray) -> str:
     best_score = -1
     for slot, (x1, x2) in ranges.items():
         # 检查标题区亮白像素 + 宝箱外框暖色高亮
-        title_patch = img[495:538, x1:x2]
+        title_patch = img[495+offset_y:538+offset_y, x1:x2]
         white_cnt = int(
             np.count_nonzero(
                 (title_patch[:, :, 0] > 200)
@@ -433,7 +434,7 @@ def detect_selected_chest_slot(image: np.ndarray) -> str:
                 & (title_patch[:, :, 2] > 200)
             )
         )
-        box_patch = img[545:705, x1:x2]
+        box_patch = img[545+offset_y:705+offset_y, x1:x2]
         mean_v = float(np.mean(box_patch))
         score = white_cnt * 2 + mean_v
         if score > best_score:
@@ -798,6 +799,7 @@ def extract_minimap_platform_graph(
     image: np.ndarray,
     templates_dir: Optional[Path | str] = None,
     blocked_edges: Optional[set[tuple[int, str]]] = None,
+    *, regular_policy=None,
 ) -> dict[str, Any]:
     """从小地图界面提取离散石台连通图、玩家/绿边怪石台映射及最短跳转 BFS 路径。
 
@@ -930,12 +932,29 @@ def extract_minimap_platform_graph(
                 best_pid = int(pf["platform_id"])
         return best_pid
 
-    monsters_info = detect_minimap_green_monsters(img)
+    monsters_info = detect_minimap_green_monsters(img, full_panel=bool(regular_policy))
     player_info = detect_minimap_player(img, templates_dir)
     player_xy = player_info["player"]
     player_pid = _map_point_to_platform(player_xy) if player_xy is not None else None
 
     monsters_xy: list[tuple[int, int]] = list(monsters_info["monster_centers"])
+    required_guard = None
+    open_gates = []
+    if regular_policy and player_xy is not None:
+        from custom.regular import white_guardians, exits
+        whites = white_guardians(img,player_xy,monsters_xy)
+        if regular_policy == "all_monsters":
+            monsters_xy.extend(whites)
+        if not monsters_xy:
+            open_gates, blocked_gates = exits(img,whites)
+            if regular_policy == "minimap_green_monsters" and not open_gates and blocked_gates:
+                required_guard = blocked_gates[0]
+                monsters_xy.append(required_guard)
+            if open_gates:
+                gate_ids = {_map_point_to_platform(pt) for pt in open_gates}
+                for platform in platforms:
+                    platform["has_arch_hint"] = platform["platform_id"] in gate_ids
+        monsters_info["has_remaining"] = bool(monsters_xy)
     monster_pids: list[int] = []
     platform_monsters: dict[int, list[tuple[int, int]]] = {}
     for mxy in monsters_xy:
@@ -1061,6 +1080,8 @@ def extract_minimap_platform_graph(
         "player_score": player_info["score"],
         "player_platform_id": player_pid,
         "monsters": monsters_xy,
+        "required_guard": required_guard,
+        "open_gates": open_gates,
         "monster_count": len(monsters_xy),
         "monster_platform_ids": monster_pids,
         "platform_monsters": platform_monsters,
@@ -1076,9 +1097,10 @@ def parse_minimap_navigation(
     image: np.ndarray,
     templates_dir: Optional[Path | str] = None,
     blocked_edges: Optional[set[tuple[int, str]]] = None,
+    *, regular_policy=None,
 ) -> dict[str, Any]:
     """解析小地图：离散石台连通图 + 玩家/绿边怪石台映射 + BFS 最短跳转路径 + 最近方位优先级。"""
-    graph_info = extract_minimap_platform_graph(image, templates_dir, blocked_edges=blocked_edges)
+    graph_info = extract_minimap_platform_graph(image, templates_dir, blocked_edges=blocked_edges, regular_policy=regular_policy)
     monsters: list[tuple[int, int]] = graph_info["monsters"]
     player = graph_info["player"]
 

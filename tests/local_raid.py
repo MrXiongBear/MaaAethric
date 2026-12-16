@@ -166,7 +166,9 @@ def run_local_raid():
     assert not extra(empty,("大魔力药水",264,881)).potion(True)
     print("  [本地副本] 1 血、护盾、不主动压血、模拟流血中毒、实拍枯萎腐败燃烧、小蓝瓶核对通过")
 
-    bot.data["potions"] = mode["max_potions"]
+    assert mode["max_potions"] is None
+    bot.mode = dict(mode,max_potions=100)
+    bot.data["potions"] = 100
     try:
         bot.use_potion(ward)
         raise AssertionError("超过药水上限仍允许使用")

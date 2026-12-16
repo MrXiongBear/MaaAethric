@@ -138,7 +138,7 @@ def run_open_once_controlled(config: dict[str, Any], target_monument: str) -> in
             return 1
 
     hub.session.target_monument_to_open = target_monument
-    print(f"[Controlled Verify] 开始单碑开启闭环: {target_monument} (只开不打，确认房间 1 OF 12 后立刻点离开回大地图并停机)...")
+    print(f"[Controlled Verify] 开始单碑开启闭环: {target_monument} (只开不打，确认房间 1 OF {hub.expected_floors} 后立刻点离开回大地图并停机)...")
     ok, _ = run_task_interruptible(tasker, hub, "OpenSingleMonument")
     from custom.vision_utils import save_image_unicode as _save_u
 
@@ -154,11 +154,11 @@ def run_open_once_controlled(config: dict[str, Any], target_monument: str) -> in
 
 
 def run_clear_once_controlled(config: dict[str, Any], target_monument: str) -> int:
-    """受控单座纪念碑 1~12 层完整实机通关验收（打通第 12 层头目并点击「离开纪念碑」回到大地图后立即退出，零后台残留）：
-    - 若开机已在关卡或战斗内：直接断点续打至第 12 层通关回大地图；
-    - 若开机在大地图：优先进入日常活动已有槽位，否则直接进入指定纪念碑并一口气打通至第 12 层离塔。
+    """受控单座纪念碑完整实机通关验收（打通末层头目并点击「离开纪念碑」回到大地图后立即退出，零后台残留）：
+    - 若开机已在关卡或战斗内：直接断点续打至末层通关回大地图；
+    - 若开机在大地图：优先进入日常活动已有槽位，否则直接进入指定纪念碑并一口气打通至末层离塔。
     """
-    print(f"\n========== [CLEAR ONCE] 受控单座纪念碑实机通关至第 12 层离塔 (目标={target_monument}) ==========")
+    print(f"\n========== [CLEAR ONCE] 受控单座纪念碑实机通关至末层离塔 (目标={target_monument}) ==========")
     _, ctrl, tasker, hub = build_maa_engine(config, controller=None)
     t_start = time.time()
     img, info = inspect_live_screen(tasker, ctrl, hub)
@@ -186,7 +186,7 @@ def run_clear_once_controlled(config: dict[str, Any], target_monument: str) -> i
                     print("[ClearOnce] 未能确认干净大地图，取消开碑。")
                     return 1
                 hub.session.target_monument_to_open = target_monument
-                print(f"[ClearOnce] 日常活动无待续槽位，直接开启并进入 {target_monument} 连续攻略 1~12 层...")
+                print(f"[ClearOnce] 日常活动无待续槽位，直接开启并进入 {target_monument} 连续攻略至末层...")
                 enter_override = {
                     "ConfirmEnteredRoomAndLeave": {
                         "action": "DoNothing",
@@ -348,7 +348,8 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
     pulse("已确认起始画面")
 
     print("==============================================================")
-    print(" 《Hero of Aethric》活动纪念碑全自动脚本已启动 (MaaFramework)")
+    print(" 《Hero of Aethric》纪念碑全自动脚本已启动 (MaaFramework)")
+    print(f" 模式 {hub.expected_floors} 层 · {'全部打' if hub.clear_policy == 'all_monsters' else '只打活动怪'}")
     print(f" 纪念碑顺序: {hub.monument_order}")
     print(f" 召唤物下限: {hub.min_summons} (最大重随 {hub.max_rerolls} 次)")
     print(f" 宝箱优先级: {' > '.join(hub.chest_priority)} > 中间兜底")
@@ -521,7 +522,7 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                     cur_floor = cur_info.get("floor") or (0, 0)
                     if is_wrong_monument_mode(cur_floor[1], hub.expected_floors):
                         print(
-                            f"[Phase 2-6][ModeCheck] 当前在 {cur_floor[1]} 层普通纪念碑内"
+                            f"[Phase 2-6][ModeCheck] 当前在 {cur_floor[1]} 层纪念碑内"
                             f"（本模式应为 {hub.expected_floors} 层），立即退塔并记为失败，换下一座。"
                         )
                         if cur_m:
@@ -591,7 +592,7 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                 if is_wrong_monument_mode(slot_floor[1], hub.expected_floors):
                     slot_m = hub.state.round_state.get("current_monument")
                     print(
-                        f"[Phase 2-6][ModeCheck] 日常槽位进成了 {slot_floor[1]} 层普通纪念碑"
+                        f"[Phase 2-6][ModeCheck] 日常槽位进成了 {slot_floor[1]} 层纪念碑"
                         f"（本模式应为 {hub.expected_floors} 层），立即退塔并记为失败，换下一座。"
                     )
                     if slot_m:
@@ -602,7 +603,7 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                     hub.state.set_current_monument(None)
                     recover_to_clean_overworld(tasker, ctrl, hub)
                     continue
-                print("[Phase 3-6] >>> 开始攻略当前纪念碑 (1~12层) <<<")
+                print(f"[Phase 3-6] >>> 开始攻略当前纪念碑 (1~{hub.expected_floors}层) <<<")
                 hub.state.count_entry(hub.state.round_state.get("current_monument"))
                 run_task_interruptible(tasker, hub, "ClearActiveMonument")
 
@@ -766,7 +767,7 @@ def main() -> int:
         type=str,
         default="",
         metavar="MONUMENT",
-        help="受控单座纪念碑 1~12 层完整实机通关：打通第 12 层头目并点击离开纪念碑回到大地图后立即退出",
+        help="受控单座纪念碑完整实机通关：打通末层头目并点击离开纪念碑回到大地图后立即退出",
     )
     parser.add_argument(
         "--test-008",
@@ -825,7 +826,7 @@ def main() -> int:
     if raid and (args.open_once or args.clear_once or args.reset_state or args.one_round):
         print("本地副本不接受纪念碑专用指令。")
         return 2
-    ran_any_test = run_selected(args, load_config(DEFAULT_MODE) if raid else config)
+    ran_any_test = run_selected(args, load_config(DEFAULT_MODE) if config["mode_id"] != DEFAULT_MODE else config)
     if args.probe_live:
         if raid:
             from custom.local_raid import run_raid

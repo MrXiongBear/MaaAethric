@@ -137,7 +137,7 @@ input[type=checkbox]:checked::before { transform: translateX(13px); background: 
 .automation .switch { margin-left:auto; }
 .automation .switch:has(input:disabled) { color:var(--muted); }
 #watch-hint { color:var(--muted); font-size:12px; }
-#mon-unit { padding:2px 5px; min-height:28px; font-size:13px; }
+#monster-filter, #mon-unit { padding:2px 5px; min-height:28px; font-size:13px; }
 .quota input[type=number] { padding: 2px 4px 2px 9px; min-height: 28px; width: 62px; color: var(--ink); }
 .stone-pick { cursor: pointer; }
 .stone-pick input[type=checkbox] { appearance: auto; width: 15px; height: 15px; accent-color: var(--jade); }

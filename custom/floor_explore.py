@@ -43,8 +43,22 @@ from custom.vision_utils import (
 )
 
 
+def regular_policy(hub):
+    if hub.regular_policy == "minimap_green_monsters" and hub.floor.exit_unlocked:
+        return "event_exit_open"
+    return hub.regular_policy
+
+
+def target_info(hub, img):
+    if not hub.regular_policy:
+        return detect_minimap_green_monsters(img)
+    graph = parse_minimap_navigation(img, hub.templates_dir, regular_policy=regular_policy(hub))
+    return dict(graph, monster_count_est=graph["monster_count"],
+                has_remaining=graph["player"] is None or bool(graph["monster_count"]))
+
+
 def monster_targets_within_one_hop(nav: Any) -> bool:
-    """剩余绿边怪目标是否为空、或全在当前石台及一步可达的相邻石台上。
+    """剩余目标怪目标是否为空、或全在当前石台及一步可达的相邻石台上。
 
     用于「战后及时核图」：目标都在身边时，先开小地图核对权威残怪数，
     比在房间里左右上下盲扫便宜得多（一次开图约 2s，盲扫一轮要 3~8 步）。
@@ -127,7 +141,7 @@ class ChestPriorityReco(CustomRecognition):
         if texts_hint_room_settled([t for t, _, _ in title_items]):
             print("[Chest] 画面已是「房间攻略完成」结算层（获得战利品），跳过宝箱选择。")
             return None
-        choice = select_best_chest(title_items, self.hub.chest_priority)
+        choice = select_best_chest(title_items, self.hub.chest_priority, offset_y=layout[1])
         cx, cy = choice["click_point"]
         cy += layout[1]
         box = (cx - 55, cy - 55, 110, 110)
@@ -143,7 +157,7 @@ class MinimapMonsterReco(CustomRecognition):
 
     def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg):
         param = parse_json_param(argv.custom_recognition_param)
-        info = detect_minimap_green_monsters(argv.image)
+        info = target_info(self.hub,argv.image)
         expect_clear = param.get("expect_clear", None)
 
         if expect_clear is True and info["has_remaining"]:
@@ -271,6 +285,13 @@ class MonsterTagReco(CustomRecognition):
             dist = abs(cx - 360.0) + abs(cy - 540.0)
             if self.hub.tag_point_blacklisted(int(cx), int(cy)):
                 continue
+            if self.hub.regular_policy:
+                if "镇守者" not in t:
+                    continue
+                if self.hub.regular_policy == "minimap_green_monsters":
+                    from custom.regular import event_tag
+                    if not event_tag(self.hub.floor.navigator, img, cx, cy):
+                        continue
             candidates.append((dist, t, box))
 
         if not candidates:
@@ -425,7 +446,7 @@ class ExploreNormalFloorAct(CustomAction):
 
     def _stable_minimap_parse(self, ctrl: Controller, first_img: np.ndarray) -> tuple[dict[str, Any], np.ndarray]:
         """小地图面板淡入期间解析会少台（实测首帧只出 2 台、真实 8 台），连采几帧取台数最多且定位有效的一次。"""
-        best = parse_minimap_navigation(first_img, self.hub.templates_dir)
+        best = parse_minimap_navigation(first_img, self.hub.templates_dir, regular_policy=regular_policy(self.hub))
         best_img = first_img
         prev_count = len(best.get("platforms", [])) if best.get("player") is not None else -1
         for _ in range(2):
@@ -434,9 +455,9 @@ class ExploreNormalFloorAct(CustomAction):
             if not self.hub.sleep(0.18):
                 break
             img = ctrl.post_screencap().wait().get()
-            info = parse_minimap_navigation(img, self.hub.templates_dir)
+            info = parse_minimap_navigation(img, self.hub.templates_dir, regular_policy=regular_policy(self.hub))
             cnt = len(info.get("platforms", []))
-            if info.get("player") is not None and cnt > len(best.get("platforms", [])):
+            if info.get("player") is not None and (best.get("player") is None or cnt > len(best.get("platforms", []))):
                 best, best_img = info, img
             if cnt == prev_count and info.get("player") is not None:
                 break
@@ -461,7 +482,10 @@ class ExploreNormalFloorAct(CustomAction):
 
         nav = self.hub.floor.navigator
         nav_info, mm_img = self._stable_minimap_parse(ctrl, mm_img)
-        # 带绿边怪的小地图原帧按层转储：009 聚类半径回归量测的实机样本来源
+        self.hub.floor.required_guard = bool(nav_info.get("required_guard"))
+        if self.hub.floor.required_guard:
+            print("[Minimap] 没有可走的出口，只定位一个挡门守卫，进战前复核说明")
+        # 带目标怪的小地图原帧按层转储：009 聚类半径回归量测的实机样本来源
         if self.hub.session.is_live and nav_info.get("monster_count", 0) >= 1:
             self.hub.floor.minimap_frame_seq += 1
             save_image_unicode(
@@ -487,6 +511,8 @@ class ExploreNormalFloorAct(CustomAction):
         room_has_monster_tag = False
         if self.hub.session.is_live and context is not None:
             for t, _b, _s in run_ocr_items(context, after_img, roi=(20, 110, 680, 840)):
+                if self.hub.regular_policy == "minimap_green_monsters":
+                    break
                 if is_monster_tag_text(t, self.hub.pickup_ground_chest):
                     room_has_monster_tag = True
                     break
@@ -521,7 +547,7 @@ class ExploreNormalFloorAct(CustomAction):
         if nav_info["player"] is None:
             print(
                 f"[Minimap] 未定位到玩家头像 (score={nav_info['player_score']:.3f})，"
-                f"保持原探索顺序；绿边怪={nav_info['monster_count']}"
+                f"保持原探索顺序；目标怪={nav_info['monster_count']}"
             )
         else:
             self.hub.floor.nav_priority = nav_info["priority"]
@@ -529,12 +555,12 @@ class ExploreNormalFloorAct(CustomAction):
             print(
                 f"[Minimap][PlatformGraph] 石台数={len(nav.platforms)} "
                 f"权威玩家=P{nav.current_platform_id}{nav_info['player']} "
-                f"绿边怪={nav_info['monster_count']}@{sorted(nav.monster_platforms.keys())} "
+                f"目标怪={nav_info['monster_count']}@{sorted(nav.monster_platforms.keys())} "
                 f"最近={nav_info['nearest']}({dist:.0f}px) | "
                 f"BFS目标=P{nav.planned_target_pid} 路径={nav.planned_pids} 跳转={nav.planned_dirs}"
             )
             if nav.minimap_verified_clear:
-                print("[Minimap][PlatformGraph] 小地图已确认 0 绿边怪残留，切换为 BFS 直奔「开启之门」！")
+                print("[Minimap][PlatformGraph] 小地图已确认 0 目标怪残留，切换为 BFS 直奔「开启之门」！")
         self.hub.floor.steps_since_battle = 0
         self.hub.floor.relocalize_pending = False
         self.hub.floor.post_battle_check_pending = False
@@ -545,17 +571,20 @@ class ExploreNormalFloorAct(CustomAction):
         if (
             confirm_zero
             and not nav.minimap_verified_clear
-            and not nav.monster_platforms
-            and nav.zero_parse_streak >= 1
+            and ((not nav.monster_platforms and nav.zero_parse_streak >= 1)
+                 or (self.hub.regular_policy and nav.zero_frames == 1 and not room_has_monster_tag))
             and nav_info["player"] is not None
         ):
-            print("[Minimap] 首帧解析已是 0 绿边怪，就地再开一次小地图拿第 2 帧确认清层（避免退化成横跳）...")
+            print("[Minimap] 首帧解析已是 0 目标怪，就地再开一次小地图拿第 2 帧确认清层（避免退化成横跳）...")
             return self._relocalize_minimap(ctrl, context, confirm_zero=False)
         return after_img
 
     def _need_relocalize(self) -> bool:
         """仅在开局/打怪后多步未遇怪/连续撞墙卡住时重新开小地图，绝不每步都开关。"""
         if self.hub.floor.relocalize_pending:
+            return True
+        if (self.hub.regular_policy == "minimap_green_monsters" and self.hub.floor.navigator.hop_count_since_sync
+                and not self.hub.floor.navigator.minimap_verified_clear):
             return True
         # 乒乓封边会把可能唯一的通路一起锁掉：先开一次小地图核对权威站位，
         # 别让格级兜底沿着刚封死的反方向继续往回跳（实机封边后又连跳 5 次）。
@@ -622,7 +651,7 @@ class ExploreNormalFloorAct(CustomAction):
 
         check = self._verify_minimap_clear(ctrl)
         if check["opened"] and not check["has_remaining"]:
-            print("[Explore][Guard] 小地图确认 0 绿边怪残留，跳过探索直接前往「开启之门」过层。")
+            print("[Explore][Guard] 小地图确认 0 目标怪残留，跳过探索直接前往「开启之门」过层。")
             nav.minimap_verified_clear = True
             return True
 
@@ -634,17 +663,23 @@ class ExploreNormalFloorAct(CustomAction):
         return self._abandon_room(context, ctrl)
 
     def _verify_minimap_clear(self, ctrl: Controller) -> dict[str, Any]:
-        """打开整层小地图做绿边怪 0 残留校验。
+        """打开整层小地图做目标怪 0 残留校验。
 
         返回 {"opened", "has_remaining", "green_pixels", "clusters"}；
         未能确认小地图真的打开时 has_remaining 保守判为 True，绝不把「没开到图」当成「已清空」。
         """
-        print("[Minimap] 打开整层小地图执行绿边活动怪全清校验...")
+        print("[Minimap] 打开整层小地图执行目标全清校验...")
         opened, mm_img = self._open_minimap(ctrl)
         if not opened:
             print("[Minimap] 校验失败：关闭 X 按钮未命中，无法确认小地图已打开，按「仍有残怪」保守处理。")
             return {"opened": False, "has_remaining": True, "green_pixels": 0, "clusters": 0}
-        info = detect_minimap_green_monsters(mm_img)
+        info = target_info(self.hub, mm_img)
+        if self.hub.regular_policy and not info["has_remaining"]:
+            # 图搜索兜底也须两次独立确认；地图缺失或玩家未定位均按有残怪处理。
+            if not self.hub.sleep(.18):
+                return {"opened": False, "has_remaining": True, "green_pixels": 0, "clusters": 0}
+            again = ensure_720p(ctrl.post_screencap().wait().get())
+            info = target_info(self.hub, again)
         print(
             f"[Minimap] 校验结果(已确认开图): has_remaining={info['has_remaining']}, "
             f"green_pixels={info['green_pixels']}, clusters={info['monster_count_est']}"
@@ -722,7 +757,7 @@ class ExploreNormalFloorAct(CustomAction):
                 bx, by, bw, bh = tag_res.box
                 mx, my = int(bx + bw / 2), int(by + bh / 2)
                 loc_str = f"石台 P{nav.current_platform_id}" if nav.has_platform_graph() else f"格子 {nav.pos}"
-                print(f"[Explore] 在{loc_str} 点击活动怪标签「{tag_res.detail.get('tag')}」({mx}, {my})")
+                print(f"[Explore] 在{loc_str} 点击目标怪标签「{tag_res.detail.get('tag')}」({mx}, {my})")
                 self.hub.floor.steps_since_battle = 0
                 self.hub.on_battle_escaped()
                 ctrl.post_click(mx, my).wait()
@@ -733,7 +768,7 @@ class ExploreNormalFloorAct(CustomAction):
                     # 仅「0 残怪终检 / 目标石台无怪标签 / 幻影回弹」时才重新开图校准
                     if nav.has_platform_graph() and nav.current_platform_id is not None:
                         nav.mark_monster_defeated_on_platform()
-                        self.hub.floor.relocalize_pending = False
+                        self.hub.floor.relocalize_pending = bool(self.hub.regular_policy)
                         self.hub.floor.post_battle_check_pending = True
                     else:
                         self.hub.floor.relocalize_pending = True
@@ -810,10 +845,10 @@ class ExploreNormalFloorAct(CustomAction):
                 check = self._verify_minimap_clear(ctrl)
                 if check["opened"] and not check["has_remaining"]:
                     nav.minimap_verified_clear = True
-                    print("[Explore] 小地图确认 0 绿边怪残留，准备前往「开启之门」过层！")
+                    print("[Explore] 小地图确认 0 目标怪残留，准备前往「开启之门」过层！")
                 else:
                     print(
-                        f"[Explore] 小地图仍有绿边怪残留 (开图={check['opened']}, clusters={check['clusters']})！"
+                        f"[Explore] 小地图仍有目标怪残留 (开图={check['opened']}, clusters={check['clusters']})！"
                         "重置本层访问标记继续清剿！"
                     )
                     nav.reset_for_residual_sweep()
@@ -1048,7 +1083,7 @@ class SelectAndOpenChestAct(CustomAction):
         title_items = run_ocr_items(context, img, roi=layout[0])
         if texts_hint_room_settled([t for t, _, _ in title_items]):
             return True
-        choice = select_best_chest(title_items, self.hub.chest_priority)
+        choice = select_best_chest(title_items, self.hub.chest_priority, offset_y=layout[1])
         target_slot = choice["slot"]
         tx, ty = CHEST_CLICK_POINTS[target_slot]
         ty += layout[1]
@@ -1070,7 +1105,7 @@ class SelectAndOpenChestAct(CustomAction):
         for _ in range(2):
             ctrl.post_click(tx, ty).wait()
             selected, chk = wait_until(
-                ctrl, self.hub, lambda im: detect_selected_chest_slot(im) == target_slot,
+                ctrl, self.hub, lambda im: detect_selected_chest_slot(im, layout[1]) == target_slot,
                 max_wait=0.48, interval=0.09,
             )
             if selected:
@@ -1125,6 +1160,7 @@ class RoomCompleteContinueAct(CustomAction):
         ctrl.post_click(pt[0], pt[1]).wait()
         if not self.hub.sleep(0.9):
             return False
+        self.hub.floor.continued_room = True
         return True
 
 
@@ -1180,7 +1216,7 @@ class BossFloorStepAct(CustomAction):
 
         # 3. 尚未看到「最终头目」，直接按方向键「上（↑）」前进
         ux, uy = DPAD_CLICK_POINTS["up"]
-        print("[BossFloor] 第 12 层直走向上 (↑)...")
+        print(f"[BossFloor] 第 {self.hub.expected_floors} 层直走向上 (↑)...")
         ctrl.post_click(ux, uy).wait()
         wait_scene_steady(img, ctrl, self.hub)
         return True
@@ -1223,7 +1259,7 @@ class LeaveCompletedMonumentAct(CustomAction):
             )
         if self.hub.session.is_live:
             save_image_unicode(
-                self.hub.project_root / "logs" / "smoke" / "live_monument_complete_12f.png",
+                self.hub.project_root / "logs" / "smoke" / f"live_monument_complete_{self.hub.expected_floors}f.png",
                 img,
             )
         print(f"[Complete] 纪念碑攻略完成！点击「离开纪念碑」({bx}, {by}) 返回大地图。")

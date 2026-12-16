@@ -484,14 +484,22 @@ def classify_screen_state(
 
     # 5. 纪念碑关卡内部（含各层房间、过层选箱、结算弹窗、层内小地图）
     if any("纪念碑攻略完成" in t or "离开纪念碑" in t for t in texts):
-        return {"screen": "monument_room", "sub_state": "monument_complete", "floor": (12, 12), "texts": texts}
+        return {"screen": "monument_room", "sub_state": "monument_complete", "floor": parse_room_floor([t for t,b,_ in ocr_items if b[1]<=160]), "texts": texts}
     if any("击败头目以攻略" in t for t in texts):
-        return {"screen": "monument_room", "sub_state": "boss_confirm", "floor": (12, 12), "texts": texts}
+        return {"screen": "monument_room", "sub_state": "boss_confirm", "floor": parse_room_floor([t for t,b,_ in ocr_items if b[1]<=160]), "texts": texts}
     if any("砥砺前行" in t for t in texts):
         return {"screen": "monument_room", "sub_state": "chest_select", "floor": None, "texts": texts}
 
     top_texts = [t for t, b, _ in ocr_items if b[1] <= 160]
     parsed_floor = parse_room_floor(top_texts)
+    # 层内小地图已打开（存在「结束于」+「房间 X」+ 底部关闭 X，且非日常活动）
+    if (
+        any("结束于" in t for t in texts)
+        and any("房间" in t for t in texts)
+        and find_close_x_button(img, templates_dir) is not None
+    ):
+        return {"screen": "monument_room", "sub_state": "minimap_open", "floor": parsed_floor, "texts": texts}
+
     if parsed_floor is not None:
         cur_f, tot_f = parsed_floor
         fixed = correct_room1_misread(cur_f, tot_f, texts)
@@ -502,14 +510,6 @@ def classify_screen_state(
             )
             parsed_floor = (fixed, tot_f)
         return {"screen": "monument_room", "sub_state": "active_floor", "floor": parsed_floor, "texts": texts}
-
-    # 层内小地图已打开（存在「结束于」+「房间 X」+ 底部关闭 X，且非日常活动）
-    if (
-        any("结束于" in t for t in texts)
-        and any("房间" in t for t in texts)
-        and find_close_x_button(img, templates_dir) is not None
-    ):
-        return {"screen": "monument_room", "sub_state": "minimap_open", "floor": None, "texts": texts}
 
     # 左上角离开按钮 + 右下纪念碑小地图按钮模板兜底
     tpl_leave = imread_utf8(templates_dir / "btn_leave_room.png")
@@ -617,9 +617,16 @@ class RoomFloorReco(CustomRecognition):
         # 第 1 层必有 4 条「X 之路」标签；普通层不会有。所以「读成第 1 层 + 没有之路标签 + 左上离开可见」
         # 一定是在 2~11 层的漏读（实测「房间IOF12」「房间1OF12」都会这样），按已知层兜底，绝不空转。
         suspicious_floor1 = (not has_path) and leave_visible
+        # 普通碑第 11 层的两道竖线会漏成一个 1。仅在上一层结算已确认后消歧，
+        # 不从一张模糊截图推断首层、末层或跨碑进度。
+        if (kind != "entry" and suspicious_floor1 and self.hub.floor.continued_room
+                and self.hub.floor.last_floor_num == 10 and self.hub.floor.total_floors == 13
+                and (parsed == (1, 13) or (not parsed and "房间六OF13" in texts))):
+            parsed = (11, 13)
+            print("[Floor] 第 10 层已结算，结合楼层标题纠正为第 11 层。")
         if not parsed:
-            if suspicious_floor1:
-                tot_dyn = int(self.hub.floor.total_floors or EVENT_MONUMENT_FLOORS)
+            if suspicious_floor1 and kind != "entry":
+                tot_dyn = int(self.hub.floor.total_floors or self.hub.expected_floors)
                 fallback_floor = max(2, min(tot_dyn - 1, self.hub.floor.last_floor_num or tot_dyn - 1))
                 print(
                     f"[Floor] 楼层标题 OCR 无法解析（{texts}），但无「之路」标签且左上「离开」可见 "
@@ -670,6 +677,10 @@ class RoomFloorReco(CustomRecognition):
             )
             cur_f = guarded_f
         self.hub.sync_floor(cur_f, tot_f)
+        # 房间实景能看见已开启的门时，不再追另一扇门的普通守卫。仍需两帧无活动怪。
+        if (self.hub.regular_policy == "minimap_green_monsters" and not guarded
+                and any("开启之门" in t for t in wide_texts)):
+            self.hub.floor.exit_unlocked = True
         detail = {"current_floor": cur_f, "total_floors": tot_f}
 
         # 首次进塔确认：不写死只认「房间 1 OF 12」，续打/重进可能直接落在 2~12 层，

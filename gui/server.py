@@ -35,7 +35,7 @@ BASE_DIR = GUI_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-APP_VERSION = "1.4.4"
+APP_VERSION = "1.5.0"
 STATIC_DIR = GUI_DIR / "static"
 STATE_DIR = BASE_DIR / "state"
 LOGS_DIR = BASE_DIR / "logs"
@@ -57,7 +57,6 @@ LOG_KEEP = 3000
 
 DEFAULT_MONUMENTS = ["瓦肯纪念碑", "以斯拉纪念碑", "索尔纪念碑", "狄蜜特纪念碑"]
 RESERVED_LABELS = {
-    "regular_monument_mixed": "普通纪念碑混合",
     "tower": "塔模式",
     "wrb": "W/R/B 模式",
 }
@@ -997,12 +996,14 @@ class Handler(BaseHTTPRequestHandler):
                 if _RUNNER.running():
                     self._error(409, "已有任务在运行，请先停止")
                     return
-                cat = mode_catalog()
+                mode_id = payload.get("mode", "event_monument_12f")
+                if mode_id not in ("regular_monument_mixed", "event_monument_12f"):
+                    raise ValueError("请选择纪念碑模式")
                 self._json(
                     {
                         "ok": True,
                         **_RUNNER.start(
-                            build_child_argv("open_once", "event_monument_12f", monument), "open_once"
+                            build_child_argv("open_once", mode_id, monument), "open_once"
                         ),
                     }
                 )

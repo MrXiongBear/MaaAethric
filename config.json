@@ -48,6 +48,7 @@
     "max_stagnant_steps": 30,
     "chest_ui_settle_ms": 950,
     "chest_priority": [
+      "华丽",
       "钥匙",
       "欧币",
       "材料"

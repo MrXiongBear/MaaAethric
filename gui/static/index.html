@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="dark">
 <title>MaaAethric</title>
 <link rel="icon" href="/static/mark.svg">
-<link rel="stylesheet" href="/static/style.css?v=131">
-<script defer src="/static/app.js?v=131"></script>
+<link rel="stylesheet" href="/static/style.css?v=150">
+<script defer src="/static/app.js?v=150"></script>
 </head>
 <body>
 <header>
@@ -45,6 +45,7 @@
     <section class="panel progress" aria-label="纪念碑进度">
       <div class="bar">
         <h2 id="round-id">本轮进度</h2><span id="round-phase"></span>
+        <select id="monster-filter" aria-label="清怪范围" hidden><option value="all">全部打</option><option value="event">只打活动怪</option></select>
         <div class="quota">本次打<input id="mon-limit" type="number" min="0" max="999" required value="0" aria-label="纪念碑总次数"><select id="mon-unit" aria-label="纪念碑计数单位"><option value="entries">座</option><option value="rounds">轮</option></select><span id="mon-hint">0 不限</span></div>
         <div class="stats">已开启 <b id="opened">—</b><span>跳过 <b id="skipped">—</b></span>
           <span>已通关 <b id="cleared">—</b></span><div id="segments" aria-hidden="true"></div>
@@ -97,7 +98,7 @@
           <h2><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#route"/></svg>挂机偏好</h2>
           <label>默认模式<select id="f-mode"></select></label>
           <label>技能关键词<input type="text" id="f-skill-keyword" placeholder="例如 堡垒"></label>
-          <label>宝箱优先级<input type="text" id="f-chest-priority" placeholder="钥匙，欧币，材料"></label>
+          <label>宝箱优先级<input type="text" id="f-chest-priority" placeholder="华丽，钥匙，欧币，材料"></label>
           <p>以上技能和宝箱仅用于纪念碑。宝箱按优先顺序用逗号分隔。</p>
         </fieldset>
         <fieldset class="panel">

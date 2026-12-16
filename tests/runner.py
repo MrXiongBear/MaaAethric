@@ -86,6 +86,9 @@ def run_selected(args, config):
         from tests.supervision import run_supervision_tests
         run_supervision_tests()
         ran_any_test = True
+    if args.test_all:
+        from tests.regular import run_regular
+        run_regular()
     if args.test_gui or args.test_all:
         run_test_gui()
         ran_any_test = True
