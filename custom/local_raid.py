@@ -69,6 +69,7 @@ class Raid:
             prev = load_json_utf8(PROJECT_ROOT / "state/local_raid.json", {})
             if prev.get("run_id") == run_id():
                 self.data.update(prev)
+                self.selected = self.map.restore(prev.get("patrol_state"))
                 if not self.unlimited:
                     self.deadline -= max(0, time.time()-prev["started"])
 
@@ -101,6 +102,7 @@ class Raid:
             self.data.update(phase=phase, message=message)
         else:
             self.data.update(phase=phase, message=message, updated=time.time())
+            self.data["patrol_state"] = self.map.snapshot(self.selected)
         save_json_utf8_nobom(PROJECT_ROOT / "state/local_raid.json", self.data)
         if phase in ("胜利", "战败", "公会", "进场", "战斗"):
             pulse("本地副本"+phase)
@@ -269,6 +271,7 @@ class Raid:
         rec = self.data["records"].setdefault(self.data["target"],dict(wins=0,losses=0))
         rec["wins" if result=="胜利" else "losses"] += 1
         self.data["in_fight"] = False
+        self.selected = None
         if result == "战败":
             self.map.respawn(self.last)
             print(f"[本地副本] 复活定位 · 相对公会起点偏移 {self.map.offset}",flush=True)
@@ -686,6 +689,7 @@ def resume_local(bot, previous, frame):
             previous.get("turn",0)>0):
         raise Uncertain("当前战斗未能核对上次本地副本记录，请从麦若普斯地图启动")
     bot.pending_battle = None
+    bot.selected = bot.map.restore(previous.get("patrol_state"))
     bot.data.update(fights=1,target=target,area=previous.get("area"),turn=previous["turn"],hp=previous.get("hp"),
                     unchanged=previous.get("unchanged",0),last_skip=previous.get("last_skip"),
                     skills=previous.get("skills",[]),in_fight=True,potions=previous.get("potions",0))

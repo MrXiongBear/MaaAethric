@@ -80,6 +80,47 @@ def run_raid_guard():
         except Uncertain:
             assert not bot.fight.called
     assert resume_local(bot,last,f)=="胜利" and bot.data["potions"]==5 and bot.data["turn"]==11
+    # 西侧同名目标 A 冷却中，B 进战后暂停。普通续打和托管恢复均不能忘记 A 或 B。
+    import json
+    original = Raid(conf)
+    original.map.home_tag = (450,650)
+    original.map.area = "公会西侧"
+    original.selected = (540,665)
+    original.data.update(last,in_fight=True,area=original.map.area,run_id="same")
+    original.map.remember((130,535),last["target"],780)
+    with patch("custom.local_raid.save_json_utf8_nobom") as save:
+        original.report("暂停","模拟中断")
+        previous = json.loads(json.dumps(save.call_args.args[1]))
+    manual = Raid(conf)
+    manual.fight,manual.report = Mock(return_value="战败"),Mock()
+    resume_local(manual,previous,f)
+    with patch("custom.local_raid.recovering",return_value=True), patch(
+            "custom.local_raid.run_id",return_value="same"), patch(
+            "custom.local_raid.load_json_utf8",return_value=previous):
+        automatic = Raid(conf)
+    for restored in (manual,automatic):
+        assert restored.selected == (540,665) and restored.map.area=="公会西侧"
+        assert restored.map.blocked((130,535)) and not restored.map.blocked(restored.selected)
+        restored.report=Mock()
+        restored.cooldown(restored.selected,last["target"],900)
+        assert restored.map.blocked((540,665)) and len(restored.map.spots)==2
+        restored.map.area="公会东侧"
+        assert not restored.map.blocked((540,665))
+    manual.map.area="公会周边"
+    manual.map.remember((155,470),"斯芬克斯",90)
+    manual.map.remember((565,840),"已过期",-2)
+    snapshot = manual.map.snapshot(None)
+    assert len(snapshot["spots"])==3
+    snapshot["spots"][0]["expires"]=time.time()-1
+    manual.map.restore(snapshot)
+    assert len(manual.map.spots)==2
+    home = Mock(im=f.im)
+    home.guild_tag.return_value=(642,650)
+    manual.map.bind_home(home)
+    assert manual.map.blocked((347,470)) and not manual.map.blocked((155,470))
+    manual.map.area="公会西侧"
+    assert manual.map.blocked((540,665)) and not manual.map.blocked((130,535))
+    print("[PASS] 同一战斗续打和托管恢复保留冷却与进场位置，东西侧同名目标互不影响")
     print("[PASS] 552 血厄运优先、枯萎与掉盾区分、按名称确认副本续打、用药和时限保护")
     notice=shot("local_raid/notice")
     second=shot("monument_class/banner_close")

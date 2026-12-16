@@ -76,8 +76,40 @@ class RaidMap:
 
     def bind_home(self, frame):
         self.home = map_edges(frame.im)
-        self.home_tag = frame.guild_tag()
+        tag = frame.guild_tag()
+        if self.spots:
+            # 续打后重新绑定公会，起点可能换格。只有中心区域依赖公会坐标。
+            if self.align_guild(tag):
+                for spot in self.spots:
+                    if spot.area=="公会周边":
+                        spot.xy = self.screen_point(spot)
+            else:
+                self.spots = [s for s in self.spots if s.area!="公会周边"]
+        self.home_tag = tag
+        self.area = "公会周边"
         self.offset = (0,0)
+
+    def snapshot(self, selected):
+        """跨进程只持久化绝对到期时间，不保存单调时钟或截屏。"""
+        now = time.monotonic()
+        epoch = time.time()-now
+        return dict(area=self.area,offset=self.offset,home_tag=self.home_tag,selected=selected,
+                    spots=[dict(xy=s.xy,name=s.name,expires=s.until+epoch,area=s.area,clipped=s.clipped)
+                           for s in self.spots if s.until>now])
+
+    def restore(self, snapshot):
+        """只由已核对的同一任务或同一战斗调用。没有坐标的旧版记录仍可续打。"""
+        if not snapshot:
+            return None
+        now = time.time()
+        epoch = now-time.monotonic()
+        self.area = snapshot["area"]
+        self.offset = tuple(snapshot["offset"])
+        self.home_tag = tuple(snapshot["home_tag"]) if snapshot.get("home_tag") else None
+        self.spots = [Spot(tuple(s["xy"]),s["name"],s["expires"]-epoch,s["area"],s["clipped"])
+                      for s in snapshot["spots"] if s["expires"]>now]
+        if snapshot.get("selected"):
+            return tuple(snapshot["selected"])
 
     def align_guild(self, tag):
         # 用同一入口的「点击进入」对齐，不以玩家每次都会站在同一格为前提。
