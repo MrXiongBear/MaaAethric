@@ -150,7 +150,7 @@ def run_local_raid():
     assert choose_turn(low,dict(mode,allow_redline_defeat=False),{"狂暴"},False)[1] == "低血保护"
     assert choose_turn(low,dict(mode,allow_redline_defeat=True),set(),False)[0] == "狂暴"
     assert frames["skills"].at("狂暴") and not frames["skills"].ready()
-    for label in ("流血","中毒","出血","燃烧"):
+    for label in ("流血","中毒","出血","燃烧","厄运"):
         assert choose_turn(extra(first,(label,282,423)),mode,set(),False) == ("小魔力药水",label)
         assert not extra(ward,(label,580,413),(label,290,187)).damage(mode["damage_statuses"])
     for k in ("wilt","rot","burn"):

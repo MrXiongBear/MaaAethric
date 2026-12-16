@@ -44,8 +44,18 @@ def run_raid_guard():
     mode=conf["mode"]
     assert f.ready() and f.number(699)==552 and f.boss_health()==(3591394,6564960)
     f.refine_status(read)
-    assert choose_turn(f,mode,{"欧坦尼护盾"},False)[0]=="欧坦尼护盾"
-    assert choose_turn(f,mode,{"狂暴"},False)[1]=="低血保护"
+    assert choose_turn(f,mode,{"欧坦尼护盾"},False)==("小魔力药水","厄运")
+    # 12/15 的掉盾帧仍有厄运。只有图标和文字都消失，才允许按血量决定是否补盾。
+    from copy import copy
+    cleared = copy(f)
+    cleared.words = [row for row in f.words if "厄运" not in row[0]]
+    assert cleared.damage(mode["damage_statuses"])=="厄运"
+    cleared.im = f.im.copy()
+    cleared.im[431:463,220:266] = 0
+    assert choose_turn(cleared,mode,{"欧坦尼护盾"},False)[0]=="欧坦尼护盾"
+    assert choose_turn(cleared,mode,{"狂暴"},False)[1]=="低血保护"
+    mixed = shot("raid_route/doom_rot")
+    assert choose_turn(mixed,mode,set(),False)[0]=="小魔力药水"
     wet = shot("local_raid/wilt552")
     wet.refine_status(read)
     assert choose_turn(wet,mode,set(),False)==("小魔力药水","枯萎")
@@ -59,7 +69,7 @@ def run_raid_guard():
         except Uncertain:
             assert not bot.fight.called
     assert resume_local(bot,last,f)=="胜利" and bot.data["potions"]==5 and bot.data["turn"]==11
-    print("[PASS] 552 血状态文字拆散、枯萎与掉盾区分、按名称确认副本续打、用药和时限保护")
+    print("[PASS] 552 血厄运优先、枯萎与掉盾区分、按名称确认副本续打、用药和时限保护")
     notice=shot("local_raid/notice")
     second=shot("monument_class/banner_close")
     world=shot("local_raid/guild")

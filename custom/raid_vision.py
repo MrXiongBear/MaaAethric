@@ -292,6 +292,9 @@ class Frame:
         for key, label in (("wilt","枯萎"),("rot","腐败"),("burn","燃烧")):
             if match(self.im,key,(220,300,266,685),.87):
                 return label
+        # 多行状态相邻时经常拆成「厄」「运萎」或「危运」。只比对玩家侧的骷髅图标。
+        if match(self.im,"doom",(220,270,266,685),.91):
+            return "厄运"
         if not any("暗行者" in t or "回合" in t or "50%" in t for t in words):
             return "状态栏不明"
         return ""
