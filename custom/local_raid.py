@@ -13,6 +13,7 @@ from custom.state_manager import save_json_utf8_nobom, load_json_utf8
 from custom.supervisor import STALLED, pulse, finish, run_id, recovering
 from custom.vision_utils import imwrite_utf8
 from custom.monument_guard import banner_action
+from custom.rules import DAILY_REWARD_TITLE
 
 
 class Uncertain(RuntimeError):
@@ -127,7 +128,11 @@ class Raid:
 
     def see(self):
         f = self.read_frame()
-        if not self.manage_notices or not f.at("世界副本已完成",(0,0,365,118)):
+        if not self.manage_notices:
+            return f
+        if DAILY_REWARD_TITLE in f.text and not self.data.get("in_fight"):
+            f = self.clear_daily_reward(f)
+        if not f.at("世界副本已完成",(0,0,365,118)):
             return f
         if not f.notice_map():
             if f.world():
@@ -150,6 +155,24 @@ class Raid:
                 if not f.at("世界副本已完成",(0,0,365,118)):
                     return f
         raise Uncertain("世界副本通知过多，暂停操作")
+
+    def clear_daily_reward(self, f):
+        # 冷启动会先出现地图，再弹奖励。只点已到账的结算，动画未结束时不连点。
+        tapped = False
+        for _ in range(9):
+            if DAILY_REWARD_TITLE not in f.text:
+                return f
+            pt = f.daily_continue()
+            if pt and not tapped:
+                self.report("通知", "每日奖励已到账，点击继续")
+                self.tap(pt,.8)
+                tapped = True
+            else:
+                self.sleep(.25)
+            f = self.read_frame()
+        if DAILY_REWARD_TITLE not in f.text:
+            return f
+        raise Uncertain("每日奖励仍遮挡地图，未确认已到账或继续未生效")
 
     def wait(self, predicate, why, timeout=5):
         end = time.monotonic()+timeout

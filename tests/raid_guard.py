@@ -64,6 +64,26 @@ def run_raid_guard():
     except Uncertain:
         assert bot.tap.call_count==1
     print("[PASS] 顶部奖励翻页、移除、回图和重复帧保护")
+    daily = shot("local_raid/daily_1216")
+    assert not daily.world() and daily.daily_continue()==(359,1181)
+    for word in ("支付", "确认", "购买", "落败"):
+        blocked = Frame(daily.im,daily.items+[(word,[210,840,80,30],1)])
+        assert not blocked.daily_continue()
+    partial = Frame(daily.im,[i for i in daily.items if "继续" not in i[0]])
+    assert not partial.daily_continue() and not partial.world()
+    bot.data["in_fight"] = False
+    bot.tap.reset_mock()
+    bot.read_frame=Mock(side_effect=[partial,daily,daily,world])
+    assert bot.see().world()
+    bot.tap.assert_called_once_with(daily.daily_continue(),.8)
+    bot.tap.reset_mock()
+    bot.read_frame=Mock(return_value=daily)
+    try:
+        bot.see()
+        raise AssertionError("重复奖励未停止")
+    except Uncertain:
+        assert bot.tap.call_count==1
+    print("[PASS] 冷启动每日奖励、半截弹窗、已到账继续、拒绝付费和重复点击")
     # 模拟连续同一帧，确认在第五次用药之前停下。读不到敌方血量时仍有总量上限。
     import numpy as np
     guard = Raid(conf)

@@ -5,6 +5,7 @@ import re
 import cv2
 import numpy as np
 from custom.modals import compact, defeat_text
+from custom.rules import DAILY_REWARD_TITLE
 from custom.vision_utils import imread_utf8
 
 ROOT = Path(__file__).resolve().parents[1] / "resource/image/local_raid"
@@ -84,7 +85,8 @@ def finish_class_change(wait, tap, page):
 class Frame:
     def __init__(self, image, items):
         self.im = image
-        self.words = [(compact(t), x+w//2, y+h//2) for t,(x,y,w,h),score in items if score >= .53]
+        self.items = list(items)
+        self.words = [(compact(t), x+w//2, y+h//2) for t,(x,y,w,h),score in self.items if score >= .53]
         self.text = "|".join(t for t,_,_ in self.words)
 
     def at(self, word, bounds=(0,0,720,1280), exact=False):
@@ -92,7 +94,20 @@ class Frame:
         return next(((x,y) for t,x,y in self.words if l <= x <= r and u <= y <= b and
                      (t == word if exact else word in t)), None)
 
+    def daily_continue(self):
+        from custom.screen_state import classify_screen_state
+        if not (self.at(DAILY_REWARD_TITLE,(155,65,565,420),True)
+                and self.at("地图",(590,1175,715,1265),True)
+                and self.at("物品",(430,1175,578,1265),True)):
+            return None
+        state = classify_screen_state(self.im, self.items, ROOT.parent)
+        pt = self.at("继续",(185,960,535,1255),True)
+        if state["screen"]=="daily_reward" and pt and state["close_pt"]==pt:
+            return pt
+
     def world(self):
+        if DAILY_REWARD_TITLE in self.text:
+            return False
         town = self.at("麦若普斯", (190,25,535,124)) or match(self.im,"town",(240,16,475,132),.87)
         return bool(town and not self.at("回到地图") and self.at("地图",(590,1175,715,1265))
                     and self.at("物品",(430,1175,578,1265)) and "地图选项" not in self.text
