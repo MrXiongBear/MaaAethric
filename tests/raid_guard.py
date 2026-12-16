@@ -52,7 +52,7 @@ def run_raid_guard():
     assert cleared.damage(mode["damage_statuses"])=="厄运"
     cleared.im = f.im.copy()
     cleared.im[431:463,220:266] = 0
-    assert choose_turn(cleared,mode,{"欧坦尼护盾"})[0]=="欧坦尼护盾"
+    assert choose_turn(cleared,mode,{"欧坦尼护盾"})[0]=="魔像的坚韧"
     assert choose_turn(cleared,mode,{"狂暴"})[1]=="低血保护"
     mixed = shot("raid_route/doom_rot")
     assert choose_turn(mixed,mode,set())[0]=="小魔力药水"

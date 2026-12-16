@@ -150,8 +150,34 @@ def run_local_raid():
     assert choose_turn(low,dict(mode,allow_redline_defeat=False),{"狂暴"})[1] == "低血保护"
     assert choose_turn(low,dict(mode,allow_redline_defeat=True),set())[0] != "狂暴"
     assert frames["skills"].at("狂暴") and not frames["skills"].ready()
+    order = ("魔像的坚韧","斯卡蒂的呼召","飞龙之速","飞龙之歌","魔法增幅","狂暴")
+    used = {"欧坦尼护盾"}
+    for buff in order:
+        assert choose_turn(first,mode,used)==(buff,"强化")
+        used.add(buff)
+    assert choose_turn(first,mode,used)[0]=="堡垒"
+    ready=set(order[:-1])
+    assert choose_turn(high,mode,ready)==("狂暴","强化")
+    assert choose_turn(high,mode,set(order))[0]!="狂暴"
+    no_shield=copy(first)
+    no_shield.words=[i for i in first.words if "欧坦尼护盾" not in i[0]]
+    assert choose_turn(no_shield,mode,set())[0]==order[0]
+    assert choose_turn(no_shield,mode,ready)==("狂暴","强化")
+    from unittest.mock import Mock
+    caster=Raid(config)
+    caster.tap=Mock()
+    caster.cast(high,"狂暴")
+    caster.tap.assert_called_once_with(high.at("狂暴"),.18)
+    caster.tap.reset_mock()
+    caster.wait=Mock(return_value=frames["skills"])
+    hidden=copy(high)
+    hidden.words=[i for i in high.words if "狂暴" not in i[0]]
+    caster.cast(hidden,"狂暴")
+    assert [call.args[0] for call in caster.tap.call_args_list]==[high.at("法术",exact=True),frames["skills"].at("狂暴")]
+    print("  [本地副本] 狂暴最后开，1 血无盾可用，快捷栏及法术菜单定位、续打不重复通过")
     for label in ("流血","中毒","出血","燃烧","厄运"):
         assert choose_turn(extra(first,(label,282,423)),mode,set()) == ("小魔力药水",label)
+        assert choose_turn(extra(first,(label,282,423)),mode,ready) == ("小魔力药水",label)
         assert not extra(ward,(label,580,413),(label,290,187)).damage(mode["damage_statuses"])
     for k in ("wilt","rot","burn"):
         f = frames[k]

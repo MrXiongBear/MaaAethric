@@ -24,6 +24,7 @@ class Uncertain(RuntimeError):
 SIDE_OFFSETS = {"公会西侧":(-204,77), "公会东侧":(294,129)}
 CENTRE = "公会周边"
 SWEEP_DONE = "本轮公会周边巡查结束"
+RAID_BUFFS = ("魔像的坚韧","斯卡蒂的呼召","飞龙之速","飞龙之歌","魔法增幅","狂暴")
 
 
 def choose_turn(frame, mode, used):
@@ -36,15 +37,21 @@ def choose_turn(frame, mode, used):
         return "停机", "血量不明"
     if mp is not None and mp < 220:
         return "小魔力药水", "补充魔力"
-    if "狂暴" in used and hp <= 1500:
+    # 复活后常驻 1 血，不能仅因狂暴已开启就一直喝蓝瓶。异常状态仍优先处理。
+    if "狂暴" in used and 1 < hp <= 1500:
         return "小魔力药水", "低血保护"
-    if not ward or not frame.at("回合",(235,275,428,684)):
+    # 有快捷键时可先开一次盾。强化期间不为补盾打断，最后开狂暴。
+    shield = frame.at("欧坦尼护盾",(15,950,358,1130))
+    needs_shield = not ward or not frame.at("回合",(235,275,428,684))
+    if shield and needs_shield and "欧坦尼护盾" not in used and not used.intersection(RAID_BUFFS):
         return "欧坦尼护盾", "开盾"
-    if ward < 45000:
-        return "护盾转移", "恢复护盾"
-    for buff in ("魔像的坚韧","斯卡蒂的呼召","飞龙之速","飞龙之歌","魔法增幅"):
+    for buff in RAID_BUFFS:
         if buff not in used and mp and mp > 450:
             return buff, "强化"
+    if hp > 1 and shield and needs_shield:
+        return "欧坦尼护盾", "开盾"
+    if hp > 1 and ward and ward < 45000:
+        return "护盾转移", "恢复护盾"
     return "堡垒", "维持护盾"
 
 
