@@ -30,6 +30,13 @@ def exits(image, whites):
     arches = []
     for name in ("regular_arch","regular_arch_small","regular_arch_compact","regular_arch_large"):
         for x,y in _matches(image,name,.55):
+            if name == "regular_arch_compact":
+                # 狄蜜特第 4 层起点空台边缘与整块门楣相似度 0.63。
+                # 去掉外缘砖块后只对比拱弧和洞口，空台 0.08，真门仍有 0.49 以上。
+                arch = _template(name)[15:,9:55]
+                inside = image[y+15:y+37,x+9:x+55]
+                if cv2.matchTemplate(inside,arch,cv2.TM_CCOEFF_NORMED)[0,0] < .35:
+                    continue
             pt = x+24,y+72
             if not any(abs(pt[0]-a)<30 and abs(pt[1]-b)<30 for a,b in arches):
                 arches.append(pt)

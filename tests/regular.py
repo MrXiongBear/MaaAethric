@@ -78,6 +78,20 @@ def run_regular():
     def graph(n, policy):
         return parse_minimap_navigation(shot(n),h.templates_dir,regular_policy=policy)
     h.regular_policy="minimap_green_monsters"
+    # 同版图实拍拼接，只替换角色和被遮挡的起点。旧版到中台后把 (275,964) 判成空门。
+    bottom = shot("demeter4")
+    center = bottom.copy()
+    center[740:985,210:340] = shot("compact_center")[740:985,210:340]
+    nav = h.floor.navigator
+    nav.reset(4)
+    for img, path in ((bottom,["up","up"]), (center,["up"]), (center,["up"])):
+        g = parse_minimap_navigation(img,h.templates_dir,regular_policy=regular_policy(h))
+        assert not g["open_gates"] and g["required_guard"] == (240,574), g["open_gates"]
+        assert g["monsters"] == [g["required_guard"]] and g["bfs_path_dirs"] == path
+        nav.sync_from_minimap_graph(g)
+        assert not nav.minimap_verified_clear and nav.replan_platform_bfs() == path
+        assert parse_minimap_navigation(img,h.templates_dir,regular_policy="all_monsters")["monster_count"]==5
+    print("[PASS] 狄蜜特第 4 层起点砖纹排除，换台后仍锁定同一必要守卫，全部打保留五组")
     locked=graph("white_only",regular_policy(h))
     assert locked["required_guard"] and len(locked["monsters"])==1
     from custom.regular import event_tag

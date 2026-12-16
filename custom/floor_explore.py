@@ -430,6 +430,10 @@ class ExploreNormalFloorAct(CustomAction):
             max_wait=1.2,
             interval=0.09,
         )
+        # 普通碑关闭按钮先于白光和门洞出现。等面板淡入后重新确认，避免漏掉挡门守卫。
+        if found and self.hub.regular_policy and self.hub.sleep(.18):
+            mm_img = ctrl.post_screencap().wait().get()
+            found = is_minimap_open(mm_img, self.hub.templates_dir)["found"]
         self.hub.floor.minimap_failures = 0 if found else self.hub.floor.minimap_failures + 1
         return found, mm_img
 
