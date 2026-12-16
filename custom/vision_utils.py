@@ -631,6 +631,13 @@ def detect_minimap_player(
         return {"player": None, "score": 0.0, "reason": "小地图面板尺寸小于模板"}
 
     res = cv2.matchTemplate(panel, tpl, cv2.TM_CCOEFF_NORMED)
+    if regular:
+        # 半透明面板后方也能看到房间角色，归一化相似度可达 0.90。
+        # 130 张回放中，暗影区域亮度第 95 百分位不超过 75，前景角色至少 189。
+        th,tw = tpl.shape[:2]
+        bright = cv2.boxFilter((panel>110).astype(np.float32),-1,(tw,th),anchor=(0,0))
+        foreground = bright[:res.shape[0],:res.shape[1]].mean(axis=2) >= .05
+        res[~foreground] = -1
     _, score, _, loc = cv2.minMaxLoc(res)
     if regular and score < .65:
         # 以斯拉 5、9 层怪物可能遮住角色上半身，石砖反而比头像更像。
@@ -638,6 +645,7 @@ def detect_minimap_player(
         def lower_body(rows):
             top = tpl.shape[0]-rows
             match = cv2.matchTemplate(panel[top:],tpl[top:],cv2.TM_CCOEFF_NORMED)
+            match[~foreground] = -1
             _, value, _, point = cv2.minMaxLoc(match)
             return value,point
         feet,foot_xy = lower_body(14)

@@ -109,6 +109,10 @@ def run_regular():
         assert len(greens["monsters"])==1 and len(all_targets["monsters"])==5, all_targets["monsters"]
         assert not greens["required_guard"]
     print("[PASS] 第九层遮挡时脚部与衣摆定位一致，只打活动怪选一组，全部打保留重叠白边怪")
+    for sample,expected in (("shadow10",(263,628)),("shadow8",(121,626))):
+        xy=graph(sample,"minimap_green_monsters")["player"]
+        assert xy and abs(xy[0]-expected[0])<4 and abs(xy[1]-expected[1])<4,xy
+    print("[PASS] 索尔第 8、10 层排除小地图后方透出的角色残影")
     # 以斯拉第 2 层左右石台外观几乎相同。实际已跨台，但相位相关给出零平移。
     from custom.floor_explore import ExploreNormalFloorAct
     from unittest.mock import Mock
