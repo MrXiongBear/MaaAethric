@@ -84,6 +84,17 @@ def run_raid_guard():
     except Uncertain:
         assert bot.tap.call_count==1
     print("[PASS] 冷启动每日奖励、半截弹窗、已到账继续、拒绝付费和重复点击")
+    edge,drawer,jump,focus,detail = [shot("local_raid/travel_"+s)
+                                    for s in ("edge","drawer","jump","focus","guild")]
+    assert not edge.guild_pin() and not edge.guild_row() and not edge.guild_travel()
+    assert drawer.guild_row() and not drawer.guild_pin() and not jump.guild_pin()
+    assert not focus.guild_travel() and detail.guild_travel() and not detail.guild_pin()
+    for steps, count in (([edge,drawer,jump,focus],3),([edge,drawer,focus,focus],2),([focus],0)):
+        bot.tap.reset_mock()
+        bot.read_frame = Mock(side_effect=steps)
+        assert bot.locate_guild().guild_pin()==focus.guild_pin()
+        assert bot.tap.call_count==count
+    print("[PASS] 公会在地图外、地点列表跳转、自动收起、手动收起与目的地复核")
     # 模拟连续同一帧，确认在第五次用药之前停下。读不到敌方血量时仍有总量上限。
     import numpy as np
     guard = Raid(conf)

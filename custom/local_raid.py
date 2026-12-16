@@ -403,11 +403,27 @@ class Raid:
             x,y = pt
             return f.at("点击进入",(x-90,y+10,x+90,y+80))
 
+    def locate_guild(self):
+        f = self.wait(Frame.on_travel_map,"未确认世界地图")
+        if f.guild_pin():
+            return f
+        if not f.travel_drawer():
+            if f.at("旅行至此"):
+                raise Uncertain("世界地图有其他旅行详情，未点出发")
+            self.report("公会","公会未完整显示，改从地点列表定位")
+            self.tap((28,700),.85)
+        f = self.wait(Frame.guild_row,"地点列表没有确认纪念碑公会，未选择其他地点")
+        self.tap(f.guild_row(),1.9)
+        f = self.wait(lambda s:s.travel_drawer() or s.guild_pin(),"未确认公会地图或地点列表")
+        if f.travel_drawer():
+            self.tap((327,699),.85)
+        return self.wait(Frame.guild_pin,"公会定位后未确认图钉，未出发")
+
     def bind_guild(self):
         entry = self.guild_entry(self.last)
         if not entry:
             self.tap(self.last.at("地图",(590,1175,715,1265),True),.8)
-            f = self.wait(Frame.guild_pin, "大地图未定位到纪念碑公会，请靠近公会后启动")
+            f = self.locate_guild()
             self.report("公会",f"地图定位到纪念碑公会 {f.guild_pin()}，复核旅行目的地")
             self.tap(f.guild_pin())
             f = self.wait(Frame.guild_travel,"未确认公会目的地")

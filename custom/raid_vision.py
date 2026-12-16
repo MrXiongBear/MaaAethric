@@ -205,8 +205,16 @@ class Frame:
     def on_travel_map(self):
         return bool(match(self.im,"map_location",(488,1120,637,1274),.94))
 
+    def travel_drawer(self):
+        return bool(self.at("AETHRIC",(10,0,259,94),True) and self.on_travel_map()
+                    and sum(x < 165 and 95 < y < 1180 for _,x,y in self.words) >= 4)
+
+    def guild_row(self):
+        if self.travel_drawer():
+            return self.at("纪念碑公会",(25,135,155,1160),True)
+
     def guild_pin(self):
-        if not self.on_travel_map() or self.at("旅行至此"):
+        if not self.on_travel_map() or self.travel_drawer() or self.at("旅行至此"):
             return None
         # 有雾或文字间距变宽时，整屏 OCR 会漏掉公会，改用实机字样定位。
         pt = self.at("纪念碑公会",(100,210,634,1080),True) or match(
