@@ -70,8 +70,13 @@ def white_guardians(image, player, greens):
         if w<42 or h<42 or halo[y:y+h,x:x+w].sum()<65:
             continue
         cx, cy = int(x+w//2+x0), int(y+h//2+y0)
-        if any((cx-u)**2+(cy-v)**2 < 42**2 for u,v in [player,*greens,*chests]):
+        if any((cx-u)**2+(cy-v)**2 < 42**2 for u,v in [*greens,*chests]):
             continue
+        if (cx-player[0])**2+(cy-player[1])**2 < 42**2:
+            # 第九层白边守卫和玩家重叠。仅保留玩家遮罩上方仍有完整宽度的独立白光。
+            above = halo[y:min(y+h,max(y,py-33)),x:x+w]
+            if h < 65 or above.sum() < 100 or np.count_nonzero(above.any(axis=0)) < 25:
+                continue
         # 地面黄宝箱也有光，近矩形且只有半个守卫高。
         patch = image[cy-24:cy+24,cx-25:cx+25]
         bb,gg,rr = cv2.split(patch)

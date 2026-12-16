@@ -633,23 +633,17 @@ def detect_minimap_player(
     res = cv2.matchTemplate(panel, tpl, cv2.TM_CCOEFF_NORMED)
     _, score, _, loc = cv2.minMaxLoc(res)
     if regular and score < .65:
-        # 怪物挡住头像时，石砖的整头像得分可能更高。用露出的法杖独立交叉定位。
-        # 两帧法杖动画的左上角到头像模板左上角均为 (+12,+17)。
-        from custom.regular import _template
-        best = .78
-        for name in ("regular_staff0","regular_staff1"):
-            staff = _template(name)
-            if staff is None:
-                continue
-            _, strength, _, (sx,sy) = cv2.minMaxLoc(cv2.matchTemplate(panel,staff,cv2.TM_CCOEFF_NORMED))
-            if strength < best:
-                continue
-            x,y = sx+12,sy+17
-            if x+4 > res.shape[1] or y+4 > res.shape[0]:
-                continue
-            _, face, _, (u,v) = cv2.minMaxLoc(res[y-3:y+4,x-3:x+4])
-            if player_score_accepted(face):
-                loc, score, best = (x-3+u,y-3+v), face, strength
+        # 以斯拉 5、9 层怪物可能遮住角色上半身，石砖反而比头像更像。
+        # 分别匹配脚部及带衣摆的下半身。仅当两者独立命中同一站位才改用脚部定位。
+        def lower_body(rows):
+            top = tpl.shape[0]-rows
+            match = cv2.matchTemplate(panel[top:],tpl[top:],cv2.TM_CCOEFF_NORMED)
+            _, value, _, point = cv2.minMaxLoc(match)
+            return value,point
+        feet,foot_xy = lower_body(14)
+        lower,lower_xy = lower_body(19)
+        if feet >= .74 and lower >= .76 and foot_xy == lower_xy:
+            loc, score = foot_xy, min(feet,lower)
     if not player_score_accepted(float(score)):
         return {"player": None, "score": float(score), "reason": f"玩家模板命中过低 score={score:.3f}"}
 

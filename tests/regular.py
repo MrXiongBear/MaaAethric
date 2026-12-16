@@ -102,6 +102,13 @@ def run_regular():
             assert event_tag(h.floor.navigator,shot("occluded_room"),352,453)
             assert not event_tag(h.floor.navigator,shot("occluded_room"),673,453)
     print("[PASS] 绿边怪遮挡头像仍能定位角色，右侧金箱不在攻击范围")
+    for sample, expected in (("feet_green",(422,608)),("feet_white",(251,605))):
+        greens = graph(sample,"minimap_green_monsters")
+        all_targets = graph(sample,"all_monsters")
+        assert greens["player"] == expected == all_targets["player"]
+        assert len(greens["monsters"])==1 and len(all_targets["monsters"])==5, all_targets["monsters"]
+        assert not greens["required_guard"]
+    print("[PASS] 第九层遮挡时脚部与衣摆定位一致，只打活动怪选一组，全部打保留重叠白边怪")
     # 以斯拉第 2 层左右石台外观几乎相同。实际已跨台，但相位相关给出零平移。
     from custom.floor_explore import ExploreNormalFloorAct
     from unittest.mock import Mock
