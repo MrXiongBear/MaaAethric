@@ -30,22 +30,23 @@ def map_edges(image):
     return edges
 
 
-def map_motion(before, after, tap):
+def map_motion(before, after, tap=None):
     # MuMu 实测地图每格 64px。限制在点击方向附近，防止把两只同名怪对齐。
-    expected = [round((p-c)/64)*64 for p,c in zip(tap,(390,670))]
+    # 复活由游戏传送，不能套用步行的方向和距离约束。
+    expected = [round((p-c)/64)*64 for p,c in zip(tap,(390,670))] if tap else None
     scores = cv2.matchTemplate(cv2.copyMakeBorder(after,128,128,128,128,0), before,
                                cv2.TM_CCORR_NORMED)
     choices = []
     for dx in range(-448,449,64):
         for dy in range(-448,449,64):
-            if (dx or dy) and ((dx-expected[0])**2+(dy-expected[1])**2 > 182**2):
+            if expected and (dx or dy) and ((dx-expected[0])**2+(dy-expected[1])**2 > 182**2):
                 continue
             x,y = 128-dx//4,128-dy//4
             score = float(scores[y-3:y+4,x-3:x+4].max())
             choices.append((score,dx,dy))
     score,dx,dy = max(choices)
     if score < .28:
-        return tuple(expected)
+        return tuple(expected or (0,0))
     return dx,dy
 
 
@@ -60,6 +61,7 @@ class RaidMap:
     def __init__(self):
         self.offset = (0,0)
         self.home = None
+        self.home_tag = None
         self.spots = []
         self.focus = None
 
@@ -69,12 +71,27 @@ class RaidMap:
     def screen_point(self, spot):
         return tuple(p-d for p,d in zip(spot.xy,self.offset))
 
-    def advance(self, before, after, tap):
+    def bind_home(self, frame):
+        self.home = map_edges(frame.im)
+        self.home_tag = frame.guild_tag()
+        self.offset = (0,0)
+
+    def align_guild(self, tag):
+        # 用同一入口的「点击进入」对齐，不以玩家每次都会站在同一格为前提。
+        if not self.home_tag or not tag:
+            return False
+        self.offset = tuple(round((a-b)/64)*64 for a,b in zip(self.home_tag,tag))
+        return True
+
+    def advance(self, before, after, tap, tag=None):
+        if self.align_guild(tag):
+            return
         dx,dy = map_motion(map_edges(before), map_edges(after),tap)
         self.offset = (self.offset[0]+dx,self.offset[1]+dy)
 
-    def respawn(self, image):
-        self.offset = map_motion(self.home,map_edges(image),(390,670)) if self.home is not None else (0,0)
+    def respawn(self, frame):
+        if not self.align_guild(frame.guild_tag()):
+            self.offset = map_motion(self.home,map_edges(frame.im)) if self.home is not None else (0,0)
 
     def nearby(self, pt, radius=138):
         x,y = self.world_point(pt)

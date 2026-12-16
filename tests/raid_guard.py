@@ -101,6 +101,19 @@ def run_raid_guard():
         missing = Frame(overlap.im,[item for item in overlap.items if word not in item[0]])
         assert not missing.world() and not Raid.guild_entry(missing)
     print("[PASS] 公会浮标遮住城名时仍确认地图，缺少关键标识不进门")
+    from custom.raid_map import RaidMap
+    start = shot("local_raid/guild_depart")
+    revived = shot("local_raid/guild_respawn")
+    for after in (revived, Frame(revived.im,[])):
+        tracker = RaidMap()
+        tracker.bind_home(start)
+        tracker.remember((162,1158),"斯芬克斯",840)
+        tracker.respawn(after)
+        assert tracker.offset==(64,-320), tracker.offset
+        # 实机第二次到同一区域时，从复活位置累计向右 64、向下 640 像素。
+        tracker.offset = (tracker.offset[0]+64,tracker.offset[1]+640)
+        assert tracker.blocked((61,826)) and not tracker.blocked((445,826))
+    print("[PASS] 公会复活后校正五格偏移，入口漏字时地形兜底，冷却目标不重复点")
     # 模拟连续同一帧，确认在第五次用药之前停下。读不到敌方血量时仍有总量上限。
     import numpy as np
     guard = Raid(conf)

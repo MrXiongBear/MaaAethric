@@ -8,7 +8,7 @@ from maa.tasker import Tasker
 from custom.engine import (PROJECT_ROOT, build_adb_controller, detect_adb_endpoint,
                            GracefulStopRequested, ocr_screen_items)
 from custom.raid_vision import Frame, match, raid_targets, finish_class_change
-from custom.raid_map import RaidMap, Spot, retry_delay, map_edges
+from custom.raid_map import RaidMap, Spot, retry_delay
 from custom.state_manager import save_json_utf8_nobom, load_json_utf8
 from custom.supervisor import STALLED, pulse, finish, run_id, recovering
 from custom.vision_utils import imwrite_utf8
@@ -261,7 +261,8 @@ class Raid:
         self.data["in_fight"] = False
         if result == "战败":
             self.redline_used = True
-            self.map.respawn(self.last.im)
+            self.map.respawn(self.last)
+            print(f"[本地副本] 复活定位 · 相对公会起点偏移 {self.map.offset}",flush=True)
         self.report(result, "已确认回到麦若普斯")
         return result
 
@@ -471,7 +472,7 @@ class Raid:
         self.layers(f)
         self.change_class()
         self.bind_guild()
-        self.map.home = map_edges(self.last.im)
+        self.map.bind_home(self.last)
 
     def cooldown(self, pt, name, seconds):
         spot = self.map.remember(pt,name,seconds)
@@ -527,7 +528,7 @@ class Raid:
                 prev = self.last.im
                 self.tap(move,1.9)
                 if self.see().world():
-                    self.map.advance(prev,self.last.im,move)
+                    self.map.advance(prev,self.last.im,move,self.last.guild_tag())
             self.report("巡查",f"公会周边 · 第 {step+1} 处 · 已进场 {self.data['fights']}/{self.mode['max_fights'] or '不限'}")
             pt = move
             tried = []
