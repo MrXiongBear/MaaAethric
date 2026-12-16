@@ -398,10 +398,8 @@ class Raid:
 
     @staticmethod
     def guild_entry(f):
-        pt = f.at("纪念碑公会",(65,160,650,986),True)
-        if pt and f.world():
-            x,y = pt
-            return f.at("点击进入",(x-90,y+10,x+90,y+80))
+        if f.world():
+            return f.guild_tag()
 
     def locate_guild(self):
         f = self.wait(Frame.on_travel_map,"未确认世界地图")

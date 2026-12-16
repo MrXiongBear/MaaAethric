@@ -95,6 +95,12 @@ def run_raid_guard():
         assert bot.locate_guild().guild_pin()==focus.guild_pin()
         assert bot.tap.call_count==count
     print("[PASS] 公会在地图外、地点列表跳转、自动收起、手动收起与目的地复核")
+    overlap = shot("local_raid/guild_overlap")
+    assert overlap.world() and Raid.guild_entry(overlap)==(423,158)
+    for word in ("点击进入","纪念碑公会","图鉴","物品","地图"):
+        missing = Frame(overlap.im,[item for item in overlap.items if word not in item[0]])
+        assert not missing.world() and not Raid.guild_entry(missing)
+    print("[PASS] 公会浮标遮住城名时仍确认地图，缺少关键标识不进门")
     # 模拟连续同一帧，确认在第五次用药之前停下。读不到敌方血量时仍有总量上限。
     import numpy as np
     guard = Raid(conf)

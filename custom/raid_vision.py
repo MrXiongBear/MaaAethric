@@ -105,10 +105,19 @@ class Frame:
         if state["screen"]=="daily_reward" and pt and state["close_pt"]==pt:
             return pt
 
+    def guild_tag(self):
+        point = self.at("纪念碑公会",(65,92,650,986),True)
+        if point:
+            x,y = point
+            return self.at("点击进入",(x-90,y+10,x+90,y+80),True)
+
     def world(self):
         if DAILY_REWARD_TITLE in self.text:
             return False
         town = self.at("麦若普斯", (190,25,535,124)) or match(self.im,"town",(240,16,475,132),.87)
+        # 远离公会时入口标签会压在城名上。要求完整地点和入口，且图鉴栏、底栏、图层都仍在。
+        if not town and self.at("图鉴",(5,240,124,409),True):
+            town = self.guild_tag()
         return bool(town and not self.at("回到地图") and self.at("地图",(590,1175,715,1265))
                     and self.at("物品",(430,1175,578,1265)) and "地图选项" not in self.text
                     and "主菜单" not in self.text and match(self.im,"layers",(564,630,719,1100)))
