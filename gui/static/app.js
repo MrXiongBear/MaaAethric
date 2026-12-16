@@ -333,7 +333,9 @@ function showMode() {
     const targetStats = record ? ' · 同名 ' + record.wins + ' 胜 ' + record.losses + ' 败' : '';
     $('#raid-hero').textContent = (data.turn ? '第 ' + data.turn + ' 回合 · 血量 ' + (data.hp ?? '未知') +
       (data.ward ? ' · 护盾 ' + data.ward : '') : '') + targetStats;
-    $('#raid-note').textContent = data.message || '自动显示副本、检查职业并绑定公会复活点。';
+    const remaining = live && data.retry_at ? Math.ceil(data.retry_at - Date.now()/1000) : 0;
+    const countdown = remaining > 0 ? ' · 剩余 ' + fmtSeconds(remaining) : '';
+    $('#raid-note').textContent = (data.message || '自动显示副本、检查职业并绑定公会复活点。') + countdown;
   }
   syncAutomation();
   renderHeading();

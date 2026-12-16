@@ -90,6 +90,8 @@ class Raid:
             raise Uncertain("无法绑定模拟器")
 
     def report(self, phase, message):
+        if phase not in ("等待新怪","战败保护","等待冷却"):
+            self.data.pop("retry_at",None)
         self.data.update(phase=phase, message=message, updated=time.time(), redline_used=self.redline_used)
         save_json_utf8_nobom(PROJECT_ROOT / "state/local_raid.json", self.data)
         if phase in ("胜利", "战败", "公会", "进场", "战斗"):
@@ -479,13 +481,18 @@ class Raid:
         when = time.strftime("%H:%M:%S",time.localtime(time.time()+seconds))
         self.report("冷却",f"{name} · 地图位置 {spot.xy} · {when} 再查，先找其他目标")
 
+    def rest(self, phase, message, seconds):
+        self.data["retry_at"] = time.time()+seconds
+        self.report(phase,message)
+        pulse(phase,seconds)
+        self.sleep(seconds)
+        self.data.pop("retry_at",None)
+
     def wait_for_retry(self):
         if not self.map.spots:
             if not self.unlimited:
                 return False
-            self.report("等待新怪", "公会周边暂无目标，60 秒后再巡查")
-            pulse("等待新怪", 60)
-            self.sleep(60)
+            self.rest("等待新怪", "公会周边暂无目标，稍后再巡查",60)
             self.wait(Frame.world,"等待结束后未确认麦若普斯地图")
             self.map.focus = Spot((390,670),"公会",0)
             return True
@@ -579,9 +586,7 @@ class Raid:
                     return "达到战败保护上限"
                 if result == "战败":
                     if self.unlimited and self.data["losses"] % self.mode["max_defeats"] == 0:
-                        self.report("战败保护", "累计两次落败，休整 15 分钟后继续")
-                        pulse("战败休整", 900)
-                        self.sleep(900)
+                        self.rest("战败保护", "累计两次落败，休整 15 分钟后继续",900)
                         self.wait(Frame.world, "休整后地图未就绪")
                     return "复活"
                 self.sleep(.8)

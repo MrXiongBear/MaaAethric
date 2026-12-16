@@ -187,6 +187,11 @@ def validate_plan(mode, plan):
             raise ValueError("自动关闭设置无效")
         options["shutdown"] = bool(plan["shutdown"] and limit)
     if mode["mode_id"] == LOCAL_RAID:
+        if "potion_limit" in plan:
+            bottles = plan["potion_limit"]
+            if type(bottles) is not int or not 0 <= bottles <= mode["max_potions"]:
+                raise ValueError("本次药水上限只能收紧，不能超过模式设置")
+            options["potion_limit"] = bottles
         if "duration_minutes" in plan:
             minutes = plan["duration_minutes"]
             if type(minutes) is not int or not 0 <= minutes <= 1440:
@@ -214,6 +219,8 @@ def apply_plan(config, plan):
     config["run_plan"] = plan
     if config["mode_id"] == LOCAL_RAID:
         config["mode"]["max_fights"] = plan["limit"]
+        if "potion_limit" in plan:
+            config["mode"]["max_potions"] = plan["potion_limit"]
     else:
         routes = plan["routes"]
         rounds = plan.get("unit") == "rounds"

@@ -10,6 +10,21 @@ from custom.vision_utils import imread_utf8
 
 def run_raid_guard():
     conf = load_config("local_raid")
+    for invalid in (-1,True,101):
+        try:
+            apply_plan(conf,dict(limit=0,potion_limit=invalid))
+            raise AssertionError("禁止提升药水上限")
+        except ValueError:
+            pass
+    stricter = load_config("local_raid")
+    apply_plan(stricter,dict(limit=0,potion_limit=94))
+    assert stricter["mode"]["max_potions"]==94 and conf["mode"]["max_potions"]==100
+    rest = Raid(stricter)
+    rest.report = Mock()
+    remaining = []
+    rest.sleep = lambda s: remaining.append(rest.data["retry_at"]-time.time())
+    rest.rest("战败保护","休整",900)
+    assert 899 < remaining[0] <= 900 and "retry_at" not in rest.data
     for bad_minutes in (-1, True, 1441):
         try:
             apply_plan(conf, dict(limit=0,duration_minutes=bad_minutes))
