@@ -806,7 +806,7 @@ def main() -> int:
             try:
                 m = load_mode(BASE_DIR, mid)
                 if mid == LOCAL_RAID:
-                    print(f"  - {mid}: {m['display_name']}（纪念碑公会周边）")
+                    print(f"  - {mid}: {m['display_name']}（麦若普斯）")
                     continue
                 print(f"  - {mid}: {m.get('display_name', '')} 层数={m.get('expected_floors')}")
             except Exception as exc:  # noqa: BLE001

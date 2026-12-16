@@ -220,7 +220,7 @@ def run_raid_guard():
         assert tracker.blocked((61,826)) and not tracker.blocked((445,826))
     print("[PASS] 公会复活后校正五格偏移，入口漏字时地形兜底，冷却目标不重复点")
     from custom.raid_vision import raid_targets
-    from custom.local_raid import SWEEP_DONE
+    from custom.local_raid import SWEEP_DONE, SIDE_OFFSETS
     def route(name):
         return shot("raid_route/"+name)
     clipped, moved = route("clip12"), route("clip15")
@@ -254,13 +254,29 @@ def run_raid_guard():
         assert nav.tap.call_args_list[-2].args[0]==expected,nav.tap.call_args_list
         assert nav.tap.call_args_list[-1].args==((359,1056),2.4,1660)
         assert not Frame(target.im,target.items+[("购买",[210,840,80,30],1)]).field_travel()
+    assert len(SIDE_OFFSETS) == len(set(SIDE_OFFSETS.values())) == 7
+    for area, sample in zip(list(SIDE_OFFSETS)[:3]+list(SIDE_OFFSETS)[4:6],
+                            ("se","south1","swest","east4","east1")):
+        target = route("field_"+sample)
+        assert target.field_travel() and not target.guild_travel()
+        nav.last = revived
+        nav.tap.reset_mock()
+        nav.read_frame = Mock(side_effect=[edge,drawer,jump,atlas,target,land,land])
+        assert nav.visit_side(area) and nav.map.area == area
+        assert nav.tap.call_args_list[-1].args==((359,1056),2.4,1660)
+    nav.last = revived
+    nav.tap.reset_mock()
+    nav.read_frame = Mock(side_effect=[edge,drawer,jump,atlas,atlas,atlas,revived])
+    assert not nav.visit_side(area) and not any(len(c.args)>2 for c in nav.tap.call_args_list)
     nav.visit_side = Mock(return_value=True)
     nav.return_to_guild = Mock()
-    nav.explore = Mock(side_effect=[SWEEP_DONE,"复活",SWEEP_DONE])
-    assert nav.circuit()==SWEEP_DONE and nav.explore.call_count==3
+    nav.explore = Mock(side_effect=[SWEEP_DONE,"复活"]+[SWEEP_DONE]*(len(SIDE_OFFSETS)-1))
+    assert nav.circuit()==SWEEP_DONE and nav.explore.call_count==len(SIDE_OFFSETS)+1
+    assert [c.args[0] for c in nav.visit_side.call_args_list] == list(SIDE_OFFSETS)
+    nav.return_to_guild.assert_called_once()
     nav.explore = Mock(return_value="达到本次场数上限")
     assert nav.circuit()=="达到本次场数上限" and nav.explore.call_count==1
-    print("[PASS] 东西两侧大地图定位、错城拒绝、半身冷却怪去重、三处轮巡与限次")
+    print("[PASS] 麦若普斯七个落点及公会巡查、空地跳过、错城拒绝、冷却去重与限次")
     # 模拟连续同一帧，确认在第五次用药之前停下。读不到敌方血量时仍检查重复。
     import numpy as np
     guard = Raid(conf)

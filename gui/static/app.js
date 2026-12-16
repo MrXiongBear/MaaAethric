@@ -339,7 +339,7 @@ function showMode() {
       $('#raid-' + key).textContent = data[key] || 0;
     }
     const where = data.area && data.target ? data.area + ' · ' : '';
-    $('#raid-target').textContent = where + (data.target || '纪念碑公会周边');
+    $('#raid-target').textContent = where + (data.target || '麦若普斯');
     $('#raid-count').textContent = (live ? '已进场 ' + (data.fights || 0) + ' · ' : '') +
       ($('#raid-limit').valueAsNumber === 0 ? '持续巡查' : '0 不限');
     const record = data.records?.[data.target];

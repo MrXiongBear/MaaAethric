@@ -21,9 +21,14 @@ class Uncertain(RuntimeError):
 
 
 # 720×1280 实测。抽屉聚焦公会后，按图钉相对位置点普通区域，不点其他城镇。
-SIDE_OFFSETS = {"公会西侧":(-204,77), "公会东侧":(294,129)}
+# 720×1280 的地点列表把公会图钉居中到 (368,637)。各落点独立记录冷却。
+SIDE_OFFSETS = {
+    "东南远郊": (190,324), "南部远郊": (6,419), "西南郊外": (-180,205),
+    "公会西侧": (-204,77), "东北郊外": (97,-121), "东部郊外": (295,-84),
+    "公会东侧": (294,129),
+}
 CENTRE = "公会周边"
-SWEEP_DONE = "本轮公会周边巡查结束"
+SWEEP_DONE = "本轮麦若普斯巡查结束"
 RAID_BUFFS = ("魔像的坚韧","斯卡蒂的呼召","飞龙之速","飞龙之歌","魔法增幅","狂暴")
 
 
@@ -111,7 +116,7 @@ class Raid:
             self.data.update(phase=phase, message=message, updated=time.time())
             self.data["patrol_state"] = self.map.snapshot(self.selected)
         save_json_utf8_nobom(PROJECT_ROOT / "state/local_raid.json", self.data)
-        if phase in ("胜利", "战败", "公会", "进场", "战斗"):
+        if phase in ("胜利", "战败", "公会", "进场", "战斗", "到达"):
             pulse("本地副本"+phase)
         print(f"[本地副本] {phase} · {message}", flush=True)
 
@@ -347,7 +352,7 @@ class Raid:
 
     def layers(self, f):
         if not f.world():
-            raise Uncertain("请先回到麦若普斯的公会周边地图")
+            raise Uncertain("请先回到麦若普斯地图")
         self.tap(match(f.im,"layers",(564,630,719,1100)))
         panel = self.wait(lambda s:s.layer() is not None,"未确认显示副本复选框")
         if panel.layer() is False:
@@ -476,10 +481,21 @@ class Raid:
                 return False
         dx,dy = SIDE_OFFSETS[area]
         self.tap((gx+dx,gy+dy),.85)
-        destination = self.wait(lambda s:s.field_travel() or s.guild_travel(),
+        destination = self.wait(lambda s:s.field_travel() or s.guild_travel() or s.guild_pin(),
                                 "未确认麦若普斯区域，未启程")
+        if destination.guild_pin():
+            # 落在无响应的地块时再等一次。只有仍停留在原地图上才收图跳过。
+            self.sleep(.65)
+            destination = self.see()
+            if destination.guild_pin():
+                self.report("导航",f"{area}未显示旅行详情，跳过该落点")
+                self.close()
+                self.wait(Frame.world,"未回到麦若普斯")
+                return False
         pt = destination.field_travel()
         if not pt:
+            if not destination.guild_travel():
+                raise Uncertain("未确认麦若普斯区域，未启程")
             # 地图缩放变化时游戏可能吸附到公会，关闭详情和地图，保留原巡查路径。
             self.report("导航",f"{area}选中了公会，取消本次跳转")
             self.close()
@@ -495,7 +511,7 @@ class Raid:
             if after.world() and first.world() and map_motion(map_edges(first.im),map_edges(after.im))==(0,0):
                 self.map.area = area
                 self.map.offset = (0,0)
-                self.report("导航",f"{area}已停稳，开始核对目标")
+                self.report("到达",f"{area}已停稳，开始核对目标")
                 return True
             first = after
         raise Uncertain("导航后未确认角色停稳")
@@ -503,7 +519,7 @@ class Raid:
     def circuit(self):
         if not self.mode.get("side_patrol"):
             return self.explore()
-        # 同一区域只看停稳后的可见目标。西、东、原巡查路线都查完再判断是否需要等待。
+        # 各落点只看停稳后的可见目标，巡完再回公会补查步行路线。
         before = self.data["fights"]
         for area in SIDE_OFFSETS:
             self.check()
@@ -573,7 +589,7 @@ class Raid:
         if not self.map.spots:
             if not self.unlimited:
                 return False
-            self.rest("等待新怪", "公会周边暂无目标，稍后再巡查",60)
+            self.rest("等待新怪", "麦若普斯暂无目标，稍后再巡查",60)
             self.wait(Frame.world,"等待结束后未确认麦若普斯地图")
             self.map.focus = Spot((390,670),"公会",0)
             return True
