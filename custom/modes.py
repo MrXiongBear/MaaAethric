@@ -78,6 +78,8 @@ def load_mode(base_dir: Path | str, mode_id: Optional[str] = None) -> dict[str, 
                 raise ValueError(f"本地副本 {key} 超出范围")
         if type(data.get("allow_redline_defeat")) is not bool:
             raise ValueError("本地副本压血开关配置有误")
+        if type(data.get("side_patrol",False)) is not bool:
+            raise ValueError("公会两侧巡查开关配置有误")
         route = data.get("patrol")
         if not isinstance(route, list) or not 1 <= len(route) <= 36 or not all(
             isinstance(pt, list) and len(pt) == 2 and all(type(v) is int for v in pt)

@@ -8,7 +8,7 @@ from maa.tasker import Tasker
 from custom.engine import (PROJECT_ROOT, build_adb_controller, detect_adb_endpoint,
                            GracefulStopRequested, ocr_screen_items)
 from custom.raid_vision import Frame, match, raid_targets, finish_class_change
-from custom.raid_map import RaidMap, Spot, retry_delay
+from custom.raid_map import RaidMap, Spot, retry_delay, map_edges, map_motion
 from custom.state_manager import save_json_utf8_nobom, load_json_utf8
 from custom.supervisor import STALLED, pulse, finish, run_id, recovering
 from custom.vision_utils import imwrite_utf8
@@ -18,6 +18,12 @@ from custom.rules import DAILY_REWARD_TITLE
 
 class Uncertain(RuntimeError):
     pass
+
+
+# 720×1280 实测。抽屉聚焦公会后，按图钉相对位置点普通区域，不点其他城镇。
+SIDE_OFFSETS = {"公会西侧":(-204,77), "公会东侧":(294,129)}
+CENTRE = "公会周边"
+SWEEP_DONE = "本轮公会周边巡查结束"
 
 
 def choose_turn(frame, mode, used, redline_used):
@@ -404,14 +410,14 @@ class Raid:
         if f.world():
             return f.guild_tag()
 
-    def locate_guild(self):
+    def locate_guild(self, center=False):
         f = self.wait(Frame.on_travel_map,"未确认世界地图")
-        if f.guild_pin():
+        if not center and f.guild_pin():
             return f
         if not f.travel_drawer():
             if f.at("旅行至此"):
                 raise Uncertain("世界地图有其他旅行详情，未点出发")
-            self.report("公会","公会未完整显示，改从地点列表定位")
+            self.report("公会","从地点列表定位纪念碑公会")
             self.tap((28,700),.85)
         f = self.wait(Frame.guild_row,"地点列表没有确认纪念碑公会，未选择其他地点")
         self.tap(f.guild_row(),1.9)
@@ -420,7 +426,7 @@ class Raid:
             self.tap((327,699),.85)
         return self.wait(Frame.guild_pin,"公会定位后未确认图钉，未出发")
 
-    def bind_guild(self):
+    def return_to_guild(self):
         entry = self.guild_entry(self.last)
         if not entry:
             self.tap(self.last.at("地图",(590,1175,715,1265),True),.8)
@@ -431,11 +437,69 @@ class Raid:
             self.tap(f.guild_travel(),.9,1600)
             self.wait(self.guild_entry,"未抵达纪念碑公会",40)
             entry = self.guild_entry(self.last)
+        self.map.respawn(self.last)
+        return entry
+
+    def bind_guild(self):
+        entry = self.return_to_guild()
         self.tap(entry,1.2)
         f = self.wait(lambda s:s.hall_exit(allow_approach=True), "未确认纪念碑公会大厅", 12)
         self.save("guild_inside")
         self.exit_hall(f)
         self.report("公会","已进入大厅并回到麦若普斯")
+
+    def visit_side(self, area):
+        if not self.last.world():
+            raise Uncertain("出发前未确认麦若普斯")
+        self.report("导航",f"前往{area}查找私人副本")
+        self.tap(self.last.at("地图",(590,1175,715,1265),True),.9)
+        atlas = self.locate_guild(center=True)
+        gx,gy = atlas.guild_pin()
+        if abs(gx-366)>20 or abs(gy-636)>20:
+            raise Uncertain("地图未聚焦公会，未选择落点")
+        dx,dy = SIDE_OFFSETS[area]
+        self.tap((gx+dx,gy+dy),.85)
+        destination = self.wait(lambda s:s.field_travel() or s.guild_travel(),
+                                "未确认麦若普斯区域，未启程")
+        pt = destination.field_travel()
+        if not pt:
+            # 地图缩放变化时游戏可能吸附到公会，关闭详情和地图，保留原巡查路径。
+            self.report("导航",f"{area}选中了公会，取消本次跳转")
+            self.close()
+            self.wait(lambda s:s.on_travel_map() and not s.at("旅行至此"),"地图详情未收起")
+            self.close()
+            self.wait(Frame.world,"未回到麦若普斯")
+            return False
+        self.tap(pt,2.4,1660)
+        first = self.wait(Frame.world,"导航后未确认麦若普斯",16)
+        for _ in range(12):
+            self.sleep(.48)
+            after = self.see()
+            if after.world() and first.world() and map_motion(map_edges(first.im),map_edges(after.im))==(0,0):
+                self.map.area = area
+                self.map.offset = (0,0)
+                self.report("导航",f"{area}已停稳，开始核对目标")
+                return True
+            first = after
+        raise Uncertain("导航后未确认角色停稳")
+
+    def circuit(self):
+        if not self.mode.get("side_patrol"):
+            return self.explore()
+        # 同一区域只看停稳后的可见目标。西、东、原巡查路线都查完再判断是否需要等待。
+        before = self.data["fights"]
+        for area in SIDE_OFFSETS:
+            self.check()
+            if not self.visit_side(area):
+                continue
+            end = self.explore(landing=True)
+            if end not in (SWEEP_DONE,"复活"):
+                return end
+        self.return_to_guild()
+        end = self.explore()
+        if end==SWEEP_DONE and self.data["fights"]>before:
+            return "继续巡查"
+        return end
 
     def exit_hall(self, f):
         pt = f.hall_exit()
@@ -497,12 +561,12 @@ class Raid:
             self.map.focus = Spot((390,670),"公会",0)
             return True
         spot = min(self.map.spots,key=lambda s:s.until)
-        self.map.focus = spot
+        self.map.focus = spot if spot.area==CENTRE else None
         self.data["retry_at"] = time.time()+max(0,spot.until-time.monotonic())
         when = time.strftime("%H:%M:%S",time.localtime(self.data["retry_at"]))
         record = self.data["records"].setdefault(spot.name,dict(wins=0,losses=0))
         record["retry_at"] = self.data["retry_at"]
-        self.report("等待冷却",f"已巡查周边 · {spot.name} 预计 {when} 再查")
+        self.report("等待冷却",f"{spot.area} · {spot.name} 预计 {when} 再查")
         pulse("等待副本冷却", max(0,spot.until-time.monotonic()))
         self.sleep(max(0,spot.until-time.monotonic()))
         self.check()
@@ -524,8 +588,8 @@ class Raid:
             self.map.focus = None
         yield from self.mode["patrol"]
 
-    def explore(self):
-        for step, move in enumerate(self.moves()):
+    def explore(self, landing=False):
+        for step, move in enumerate((None,) if landing else self.moves()):
             self.check()
             if not self.last.world():
                 raise Uncertain("巡查前未确认麦若普斯")
@@ -536,7 +600,7 @@ class Raid:
                 self.tap(move,1.9)
                 if self.see().world():
                     self.map.advance(prev,self.last.im,move,self.last.guild_tag())
-            self.report("巡查",f"公会周边 · 第 {step+1} 处 · 已进场 {self.data['fights']}/{self.mode['max_fights'] or '不限'}")
+            self.report("巡查",f"{self.map.area} · 第 {step+1} 处 · 已进场 {self.data['fights']}/{self.mode['max_fights'] or '不限'}")
             pt = move
             tried = []
             for _ in range(7):
@@ -593,7 +657,7 @@ class Raid:
                 self.wait(Frame.world,"结算后地图未就绪")
             if not self.last.world():
                 raise Uncertain("巡查中遇到未知弹窗")
-        return "本轮公会周边巡查结束"
+        return SWEEP_DONE
 
 
 def same_battle(previous, frame):
@@ -658,10 +722,10 @@ def run_raid(config, probe=False):
         bot.prepare()
         while True:
             bot.check()
-            end = bot.explore()
-            if end == "复活":
+            end = bot.circuit()
+            if end in ("复活","继续巡查"):
                 continue
-            if end == "本轮公会周边巡查结束" and bot.wait_for_retry():
+            if end == SWEEP_DONE and bot.wait_for_retry():
                 continue
             break
         bot.report("结束",end)

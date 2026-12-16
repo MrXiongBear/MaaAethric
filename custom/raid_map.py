@@ -55,10 +55,13 @@ class Spot:
     xy: tuple
     name: str
     until: float
+    area: str = "公会周边"
+    clipped: bool = False
 
 
 class RaidMap:
     def __init__(self):
+        self.area = "公会周边"
         self.offset = (0,0)
         self.home = None
         self.home_tag = None
@@ -90,17 +93,33 @@ class RaidMap:
         self.offset = (self.offset[0]+dx,self.offset[1]+dy)
 
     def respawn(self, frame):
+        self.area = "公会周边"
         if not self.align_guild(frame.guild_tag()):
             self.offset = map_motion(self.home,map_edges(frame.im)) if self.home is not None else (0,0)
 
     def nearby(self, pt, radius=138):
         x,y = self.world_point(pt)
-        return next((s for s in self.spots if (s.xy[0]-x)**2+(s.xy[1]-y)**2 < radius**2),None)
+        nearest = None
+        distance = float("inf")
+        for spot in self.spots:
+            if spot.area != self.area:
+                continue
+            dx,dy = abs(spot.xy[0]-x),abs(spot.xy[1]-y)
+            # 左右裁边时点击的是火焰，转到下边缘时是头顶。实测同怪两点相差 83×143。
+            clipped = spot.clipped or self.clipped(pt)
+            d = dx*dx+dy*dy
+            if d < distance and (d < radius**2 or (clipped and dx <= 128 and dy <= 192)):
+                distance,nearest = d,spot
+        return nearest
+
+    @staticmethod
+    def clipped(pt):
+        return pt[0] < 96 or pt[0] > 624 or pt[1] > 960
 
     def remember(self, pt, name, seconds):
         spot = self.nearby(pt)
-        if spot is None:
-            spot = Spot(self.world_point(pt),name,0)
+        if spot is None or spot.name != name:
+            spot = Spot(self.world_point(pt),name,0,self.area,self.clipped(pt))
             self.spots.append(spot)
         spot.until = time.monotonic()+seconds
         return spot

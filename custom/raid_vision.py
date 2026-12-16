@@ -235,6 +235,13 @@ class Frame:
         if self.on_travel_map() and self.at("纪念碑公会",(80,660,650,1025)) and self.at("公会大厅"):
             return self.at("旅行至此",(135,750,585,1170),True)
 
+    def field_travel(self):
+        # 世界地图不会显示私人副本。这里只许可普通区域，城镇和收费面板都不启程。
+        if (self.on_travel_map() and self.at("麦若普斯",(155,760,565,980),True)
+                and self.at("城镇之间的区域",(100,860,620,1040))
+                and not any(k in self.text for k in ("购买","支付","消耗","花费","公会大厅","解锁"))):
+            return self.at("旅行至此",(135,980,585,1170),True)
+
     def conversion(self):
         title = "".join(t for t,x,y in sorted(self.words,key=lambda a:a[2]) if 90<y<420)
         if (all(k in title for k in ("御夫座","贝奥武夫","强袭"))

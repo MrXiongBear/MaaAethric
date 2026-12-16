@@ -129,6 +129,45 @@ def run_raid_guard():
         tracker.offset = (tracker.offset[0]+64,tracker.offset[1]+640)
         assert tracker.blocked((61,826)) and not tracker.blocked((445,826))
     print("[PASS] 公会复活后校正五格偏移，入口漏字时地形兜底，冷却目标不重复点")
+    from custom.raid_vision import raid_targets
+    from custom.local_raid import SWEEP_DONE
+    def route(name):
+        return shot("raid_route/"+name)
+    clipped, moved = route("clip12"), route("clip15")
+    tracker = RaidMap()
+    tracker.remember((61,873),"斯芬克斯",900)
+    assert tracker.blocked(raid_targets(clipped.im)[0])
+    tracker.advance(clipped.im,moved.im,(215,386))
+    # 日志 08:51:36 的实际点击点，采样时人物动画已变帧。
+    assert tracker.blocked((170,986)),tracker.offset
+    assert not tracker.blocked((530,820))
+    tracker.area = "公会西侧"
+    assert not tracker.blocked((170,986))
+    wrong = route("east143pin")
+    assert not wrong.field_travel() and wrong.guild_travel()
+    for name,area,pin,dest,expected in (("west","公会西侧","atlas","target",(164,714)),
+                                        ("east","公会东侧","map","pin4",(658,763))):
+        atlas = route(name+"143"+pin)
+        target = route(name+"143"+dest)
+        land = route(name+"143"+("end" if name=="west" else "exit"))
+        detail = route(name+"143raid")
+        assert land.world() and len(raid_targets(land.im))>=3 and detail.enter()
+        nav = Raid(conf)
+        nav.last = revived
+        nav.sleep = nav.report = Mock()
+        nav.tap = Mock()
+        nav.read_frame = Mock(side_effect=[edge,drawer,jump,atlas,target,land,land])
+        assert nav.visit_side(area) and nav.map.area==area
+        assert nav.tap.call_args_list[-2].args[0]==expected,nav.tap.call_args_list
+        assert nav.tap.call_args_list[-1].args==((359,1056),2.4,1660)
+        assert not Frame(target.im,target.items+[("购买",[210,840,80,30],1)]).field_travel()
+    nav.visit_side = Mock(return_value=True)
+    nav.return_to_guild = Mock()
+    nav.explore = Mock(side_effect=[SWEEP_DONE,"复活",SWEEP_DONE])
+    assert nav.circuit()==SWEEP_DONE and nav.explore.call_count==3
+    nav.explore = Mock(return_value="达到本次场数上限")
+    assert nav.circuit()=="达到本次场数上限" and nav.explore.call_count==1
+    print("[PASS] 东西两侧大地图定位、错城拒绝、半身冷却怪去重、三处轮巡与限次")
     # 模拟连续同一帧，确认在第五次用药之前停下。读不到敌方血量时仍有总量上限。
     import numpy as np
     guard = Raid(conf)
