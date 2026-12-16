@@ -92,6 +92,11 @@ def run_regular():
         assert not nav.minimap_verified_clear and nav.replan_platform_bfs() == path
         assert parse_minimap_navigation(img,h.templates_dir,regular_policy="all_monsters")["monster_count"]==5
     print("[PASS] 狄蜜特第 4 层起点砖纹排除，换台后仍锁定同一必要守卫，全部打保留五组")
+    overlap = graph("demeter3_overlap",regular_policy(h))
+    assert not overlap["open_gates"] and overlap["required_guard"] == (110,589)
+    assert overlap["bfs_path_dirs"] == ["left"]
+    assert len(graph("demeter3_overlap","all_monsters")["monsters"]) == 3
+    print("[PASS] 狄蜜特第 3 层实拍，橙色门卫被玩家遮住时不当成宝箱，活动策略仍只选一个守卫")
     locked=graph("white_only",regular_policy(h))
     assert locked["required_guard"] and len(locked["monsters"])==1
     from custom.regular import event_tag

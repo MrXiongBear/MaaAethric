@@ -88,7 +88,11 @@ def white_guardians(image, player, greens):
         patch = image[cy-24:cy+24,cx-25:cx+25]
         bb,gg,rr = cv2.split(patch)
         if h <= 63 and np.count_nonzero((gg>140)&(rr>170)&(bb<65))>36:
-            continue
+            # 狄蜜特第 3 层，角色遮住橙色守卫下半身，白光只剩 62px 高。
+            # 明确匹配的宝箱已在上面排除。这里只救回玩家正上方且与门洞重合的宽白光。
+            if not (abs(cx-player[0])<30 and 35<=player[1]-cy<=65 and w>=76
+                    and halo[y:y+h,x:x+w].sum()>=150 and exits(image,[(cx,cy)])[1]):
+                continue
         centers.append((cx,cy))
     return centers
 
