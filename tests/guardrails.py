@@ -264,8 +264,15 @@ def run_test_004(config: dict[str, Any]) -> bool:
         )
     assert avoid_bottom_buttons(172, 1197) == (172, 1197), "左侧空地不应被推离"
     ezra = MONUMENT_MAP_META["以斯拉纪念碑"]
-    assert ezra["click_offset"] == (-60, -60), "以斯拉首选是 2.0x 重标定后的 (-60,-60)"
-    assert (-20, 220) in ezra["candidate_offsets"], "红圈等价点 (-20,220) 必须保留为第 2 候选"
+    from custom.overworld import pin_safe_rect
+    assert ezra["click_offset"] == ezra["candidate_offsets"][0] == (24, 55)
+    assert ezra["candidate_offsets"][1:3] == [(-60,-60),(-20,220)]
+    for mx,my,scale,expected in ((404,726,1,(428,781)),(306,730,1,(330,785)),(300,540,.5,(312,568))):
+        dx,dy = scale_click_offset(ezra["click_offset"],scale)
+        x,y = mx+dx,my+dy
+        x1,x2,y1,y2 = pin_safe_rect(ezra,y)
+        assert (x,y)==expected and x1<=x<=x2 and y1<=y<=y2
+    assert pin_safe_rect(ezra,1150)[1]<=300
     thor = MONUMENT_MAP_META["索尔纪念碑"]
     vulcan = MONUMENT_MAP_META["瓦肯纪念碑"]
     assert thor["click_offset"] == (310, 184), thor["click_offset"]

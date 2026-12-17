@@ -75,6 +75,17 @@ def run_raid_guard():
     from custom.local_raid import same_battle
     assert dash.ready() and same_battle(last,dash)
     assert not same_battle(dict(last,target="南瓜头"),dash)
+    # 开启副本后火焰会压住地名，复核只接受标题正中的完整城名。
+    outside = shot("local_raid/outside")
+    hidden = Frame(outside.im.copy(),[("地图",[621,1200,55,40],1),("物品",[485,1200,55,40],1)])
+    hidden.im[16:132,240:475] = 0
+    assert not hidden.world()
+    for title,score in (("麦若普斯之门",1),("麦若普斯",.45),("以斯拉纪念碑",1)):
+        hidden.refine_town(lambda _: [(title,[162,100,394,95],score)])
+        assert not hidden.world()
+    hidden.refine_town(lambda _: [("麦若普斯",[162,100,394,95],.997)])
+    assert hidden.world()
+    print("[PASS] 副本遮挡地名时复核标题，拒绝其他区域与低置信度文字")
     lost = Raid(conf)
     lost.report = Mock()
     lost.selected = (322,1012)

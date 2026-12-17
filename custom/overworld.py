@@ -53,6 +53,14 @@ def pin_hits_bottom_button(x: int, y: int) -> bool:
     return any((x - cx) ** 2 + (y - cy) ** 2 <= r * r for cx, cy, r in PIN_BOTTOM_BUTTONS)
 
 
+def pin_safe_rect(meta, y):
+    rect = meta.get("pin_safe_rect")
+    if rect and y > PIN_CLICK_Y_MAX:
+        # 底部保留原来的左侧限制，不能把中部地图的横向范围沿用到底边。
+        return rect[0], min(rect[1], 300), rect[2], rect[3]
+    return rect
+
+
 # ITEM-009 左侧地点抽屉：>` 展开，X 只关抽屉不关地图
 DRAWER_TOGGLE_PT: tuple[int, int] = (41, 652)  # 避开公会旁压住箭头的传送门
 
@@ -191,15 +199,13 @@ MONUMENT_MAP_META: dict[str, dict[str, Any]] = {
     },
     "以斯拉纪念碑": {
         "template": "map_ezra.png",
-        # ITEM-1 实机结论（2026-12-11）：红圈 (-10,+110) 能弹「旅行至此」(score 0.986)，
-        # 但自动寻路只停在石门左下雪地、差 1~2 格不触发「点击进入」→ 不直达门前；
-        # 仍以实机验证可直达门前台阶的 (-30,-30) 为首选，红圈降为第 2 候选
-        "click_offset": (-60, -60),
-        "candidate_offsets": [(-60, -60), (-20, 220), (-84, -40), (-40, -90)],
+        # 12 月 17 日标记的石门左上方空地，按模板左上角计算，旧落点留作备用。
+        "click_offset": (24, 55),
+        "candidate_offsets": [(24, 55), (-60, -60), (-20, 220), (-84, -40), (-40, -90)],
         # 实测该世界地图只能横向平移：横向把图标拉到左侧无按钮遮挡带
         "preferred_box": (130, 300, 220, 1040),
         "target_center": (280, 620),
-        "pin_safe_rect": (80, 300, 240, 1250),
+        "pin_safe_rect": (80, 650, 240, 1250),
         "pin_y_range": (240, 1250),
         "final_taps": [(580, 620), (580, 960), (420, 920)],
         "min_map_x": 40,
@@ -716,7 +722,7 @@ class TravelToMonumentAct(CustomAction):
                 dx, dy = scale_click_offset(meta.get("click_offset") or (0, 0), hit_scale)
                 cx = max(45, min(680, loc[0] + dx))
                 cy = max(120, loc[1] + dy)
-                safe_rect = meta.get("pin_safe_rect")
+                safe_rect = pin_safe_rect(meta, cy)
                 if safe_rect:
                     sx1, sx2, sy1, sy2 = safe_rect
                     cx, cy = max(sx1, min(sx2, cx)), max(sy1, min(sy2, cy))
@@ -741,6 +747,7 @@ class TravelToMonumentAct(CustomAction):
                     dx, dy = scale_click_offset(meta.get("click_offset") or (0, 0), hit_scale)
                     cx = max(45, min(680, loc[0] + dx))
                     cy = max(120, min(PIN_LEFT_ZONE_Y_MAX, loc[1] + dy))
+                    safe_rect = pin_safe_rect(meta, cy)
                     if safe_rect:
                         sx1, sx2, sy1, sy2 = safe_rect
                         cx, cy = max(sx1, min(sx2, cx)), max(sy1, min(sy2, cy))
@@ -756,8 +763,11 @@ class TravelToMonumentAct(CustomAction):
                     pt = loc[0] + ox, loc[1] + oy
                     if not (45 <= pt[0] <= 680 and 120 <= pt[1] <= PIN_LEFT_ZONE_Y_MAX):
                         continue
-                    if safe_rect and not (sx1 <= pt[0] <= sx2 and sy1 <= pt[1] <= sy2):
-                        continue
+                    bounds = pin_safe_rect(meta, pt[1])
+                    if bounds:
+                        x1, x2, y1, y2 = bounds
+                        if not (x1 <= pt[0] <= x2 and y1 <= pt[1] <= y2):
+                            continue
                     if pt not in candidates and not pin_hits_bottom_button(*pt):
                         candidates.append(pt)
             else:
@@ -891,7 +901,6 @@ class TravelToMonumentAct(CustomAction):
         """在匹配到的纪念碑图标 (mx, my) 依次尝试候选图钉偏移点，弹出「旅行至此」后长按启动自动寻路。"""
         meta = MONUMENT_MAP_META[monument_name]
         offsets = meta.get("candidate_offsets") or [meta["click_offset"]]
-        safe_rect = meta.get("pin_safe_rect")
         last_pin_screen: Optional[np.ndarray] = None
 
         for off_idx, raw_off in enumerate(offsets, start=1):
@@ -899,6 +908,7 @@ class TravelToMonumentAct(CustomAction):
             y_lo, y_hi = meta.get("pin_y_range", (120, 995))
             tx = max(45, min(680, mx + dx))
             ty = max(int(y_lo), min(int(y_hi), my + dy))
+            safe_rect = pin_safe_rect(meta, ty)
             if safe_rect:
                 sx1, sx2, sy1, sy2 = safe_rect
                 clamped = (max(sx1, min(sx2, tx)), max(sy1, min(sy2, ty)))

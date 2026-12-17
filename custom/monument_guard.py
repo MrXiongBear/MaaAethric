@@ -129,6 +129,20 @@ class MonumentGuard:
     def menu(f):
         return f.at("主菜单") and f.at("状态", (245, 930, 475, 1145), True) and f.at("更换职业")
 
+    def hide_raids(self, f):
+        """只从无遮挡的大地图进入图层，复核取消勾选后再跑图。"""
+        button = f.layer_button() if self.world(f) else None
+        if not button:
+            self.stop("未确认大地图的图层按钮，暂停跑图")
+        self.tap(button)
+        panel = self.wait(lambda s: s.layer() is not None, "未确认显示副本复选框")
+        if panel.layer() is True:
+            self.tap(panel.raid_label())
+            panel = self.wait(lambda s: s.layer() is False, "未确认显示副本已关闭")
+        self.close(panel)
+        self.clear_notices(self.wait(self.world, "关闭副本显示后未回到大地图"))
+        print("[Guard] 已确认关闭显示副本")
+
     def ensure_summoner(self):
         f = self.clear_notices(self.see())
         if not self.world(f) or not f.at("物品", (420, 1160, 585, 1275), True):
@@ -185,6 +199,7 @@ class MonumentGuard:
         f = self.clear_notices(self.wait(self.world, "职业检查后未回到地图"))
         if not self.world(f):
             self.stop("通知关闭后地图未就绪")
+        self.hide_raids(f)
         self.hub.session.summoner_verified = True
         print(f"[Guard] 状态页确认 {TARGET} / {SPECIALTY}，已回到大地图")
 

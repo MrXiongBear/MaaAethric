@@ -19,25 +19,31 @@ def run_guard_tests(config):
     guard = MonumentGuard(ctrl, hub, read)
     def sequence(names):
         mock.clear_events()
-        frames = iter(shot(s) for s in names.split())
+        frames = iter(read_image_unicode(sample_path("local_raid/"+s+".png"))
+                      if s in ("enabled","options") else shot(s) for s in names.split())
         mock.set_image(next(frames))
         mock.on_click_hook = lambda x,y: next(frames)
     with patch.object(hub, "sleep", return_value=True):
-        sequence("banner_next banner_close mon_world mon_menu mon_beo mon_list mon_next mon_detail mon_chosen mon_next mon_status mon_menu mon_world")
+        sequence("banner_next banner_close mon_world mon_menu mon_beo mon_list mon_next mon_detail mon_chosen mon_next mon_status mon_menu mon_world enabled options mon_world")
         guard.ensure_summoner()
         events = [(e.x,e.y) for e in mock.events]
-        assert len(events)==12 and all(x>605 and y<105 for x,y in events[:2]), events
+        assert len(events)==15 and all(x>605 and y<105 for x,y in events[:2]), events
+        enabled = read_image_unicode(sample_path("local_raid/enabled.png"))
+        assert events[-2]==Frame(enabled,read(enabled)).raid_label()
         assert events[5]==(665,72), events
         assert abs(events[6][0]-540)<25 and abs(events[7][1]-762)<20
-        sequence("mon_world mon_menu mon_beo beo_notice mon_list mon_next mon_detail mon_detail mon_chosen mon_next mon_status mon_menu mon_world")
+        sequence("mon_world mon_menu mon_beo beo_notice mon_list mon_next mon_detail mon_detail mon_chosen mon_next mon_status mon_menu mon_world options mon_world")
         guard.ensure_summoner()
         events = [(e.x,e.y) for e in mock.events]
-        assert len(events)==12 and events[3]==(656,61) and events[4]==(665,72),events
+        assert len(events)==14 and events[3]==(656,61) and events[4]==(665,72),events
         assert events[6]==events[7] and abs(events[7][1]-762)<20
         print("[PASS] 职业页突发副本横幅安全收起，召唤师免费转换无响应复核后仅补一次")
-        sequence("mon_world mon_menu mon_status mon_menu mon_world")
+        sequence("mon_world mon_menu mon_status mon_menu mon_world options mon_world")
         guard.ensure_summoner()
-        assert len(mock.events)==4 and hub.session.summoner_verified
+        assert len(mock.events)==6 and hub.session.summoner_verified
+        assert mock.events[-2].x>600 and mock.events[-1].y>1130
+        assert Frame(enabled,[]).layer() is None
+        print("[PASS] 纪念碑跑图前只取消已勾选的显示副本，已关闭不反选，无标题不认")
         name=hub.monument_order[-1]
         hub.state.record_monument_opened(name)
         opened=hub.state.timers["monuments"][name]["opened_at"]

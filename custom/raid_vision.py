@@ -123,6 +123,21 @@ class Frame:
     def town_marker(self):
         return match(self.im,"town",(240,16,475,132),.87)
 
+    def refine_town(self, read):
+        """副本火焰压住地名时，只在大地图底栏和图层都可见时重读顶部地名。"""
+        if (not self.at("地图",(590,1175,715,1265),True)
+                or not self.at("物品",(430,1175,578,1265),True)
+                or any(self.at(k) for k in ("地图选项","主菜单","本地副本活动","回到地图","世界副本已完成"))
+                or self.world() or not self.layer_button()):
+            return
+        crop = cv2.resize(self.im[35:112,268:452], (720,302))
+        for text,(x,y,w,h),score in read(crop):
+            if (compact(text)=="麦若普斯" and score>=.90
+                    and 310 <= x+w//2 <= 410 and 110 <= y+h//2 <= 190):
+                self.words.append(("麦若普斯",360,74))
+                self.text = "|".join(t for t,_,_ in self.words)
+                return
+
     def world(self):
         if DAILY_REWARD_TITLE in self.text:
             return False
@@ -132,7 +147,7 @@ class Frame:
             town = self.guild_tag()
         return bool(town and not self.at("回到地图") and self.at("地图",(590,1175,715,1265))
                     and self.at("物品",(430,1175,578,1265)) and "地图选项" not in self.text
-                    and "主菜单" not in self.text and match(self.im,"layers",(564,630,719,1100)))
+                    and "主菜单" not in self.text and self.layer_button())
 
     def notice_map(self):
         # 顶栏可能把城名完全挡住。必须同时有底栏、地图图层和侧栏。
@@ -143,7 +158,7 @@ class Frame:
                      (self.at("继续旅程",(0,395,132,634),True) and
                       (any(self.at(t,(198,25,530,125),True) for t in ("麦若普斯","麦若普斯之门"))
                        or self.town_marker()))) and
-                    match(self.im,"layers",(564,630,719,1100)) and
+                    self.layer_button() and
                     not any(self.at(k) for k in ("主菜单","地图选项","本地副本活动","回到地图","更换职业")))
 
     def hall_exit(self, allow_approach=False):
@@ -164,9 +179,16 @@ class Frame:
         return bool(self.at("本地副本活动",(125,75,620,480)) and
                     (self.at("再次挑战") or self.at("公开") or self.enter()))
 
+    def layer_button(self):
+        return match(self.im,"layers",(564,630,719,1100))
+
+    def raid_label(self):
+        if self.at("地图选项"):
+            return self.at("显示副本", (65,230,385,1120), True)
+
     def layer(self):
-        word = self.at("显示副本", (65,230,385,1120), True)
-        if not word or not self.at("地图选项"):
+        word = self.raid_label()
+        if not word:
             return None
         x,y = word
         region = (x-103,y-20,x-48,y+21)

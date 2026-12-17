@@ -7,7 +7,7 @@ from maa.tasker import Tasker
 
 from custom.engine import (PROJECT_ROOT, build_adb_controller, detect_adb_endpoint,
                            GracefulStopRequested, ocr_screen_items)
-from custom.raid_vision import Frame, match, raid_targets, finish_class_change, same_potion_state
+from custom.raid_vision import Frame, raid_targets, finish_class_change, same_potion_state
 from custom.raid_map import RaidMap, Spot, retry_delay, map_edges, map_motion
 from custom.state_manager import save_json_utf8_nobom, load_json_utf8
 from custom.supervisor import STALLED, pulse, finish, run_id, recovering
@@ -146,6 +146,7 @@ class Raid:
         img = self.grab()
         read = lambda im: ocr_screen_items(self.tasker,self,im)
         self.last = Frame(img, read(img))
+        self.last.refine_town(read)
         if self.last.ready() and self.last.damage(self.mode["damage_statuses"]) in ("","状态栏不明"):
             self.last.refine_status(read)
         return self.last
@@ -366,10 +367,10 @@ class Raid:
     def layers(self, f):
         if not f.world():
             raise Uncertain("请先回到麦若普斯地图")
-        self.tap(match(f.im,"layers",(564,630,719,1100)))
+        self.tap(f.layer_button())
         panel = self.wait(lambda s:s.layer() is not None,"未确认显示副本复选框")
         if panel.layer() is False:
-            self.tap(panel.at("显示副本"))
+            self.tap(panel.raid_label())
             self.wait(lambda s:s.layer() is True,"显示副本未成功开启")
         self.close()
         self.wait(Frame.world,"未返回麦若普斯")

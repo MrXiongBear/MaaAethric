@@ -68,7 +68,7 @@ def run_probe_live(config: dict[str, Any]) -> bool:
 
 
 def prepare_monument(tasker, ctrl, hub, info):
-    """从地图开碑或接管日常槽位前先核对职业。塔内不能切职，回图后再检查。"""
+    """从地图开碑或接管日常槽位前核对职业并关闭副本显示。塔内续打先等回图。"""
     if hub.session.summoner_verified or info["screen"] in ("combat", "monument_room"):
         return info
     if info["screen"] != "overworld":
@@ -457,6 +457,8 @@ def run_unattended_loop(config: dict[str, Any], reset_state: bool = False, one_r
                     )
                     continue
 
+                if not hub.session.summoner_verified:
+                    prepare_monument(tasker, ctrl, hub, {"screen": "overworld"})
                 print(f"\n[Phase 1] >>> 前往开启纪念碑: {m_name} <<<")
                 hub.session.target_monument_to_open = m_name
                 # 开启失败（误进 13 层普通模式 / 门前浮窗没扫到）时换一个卡片落点重试一次，
