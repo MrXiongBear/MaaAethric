@@ -82,6 +82,15 @@ def finish_class_change(wait, tap, page):
     return wait(returned, "职业转换后未回到目标列表")
 
 
+def same_potion_state(previous, current):
+    """限玩家状态列，漏读或重现数字都不能单独证明战斗推进。"""
+    if not previous or previous[:4] != current[:4]:
+        return False
+    if len(previous) == 4:  # 旧版暂停记录没有回合数。
+        return True
+    return all(a is None or b is None or a == b for a,b in zip(previous[4:],current[4:]))
+
+
 class Frame:
     def __init__(self, image, items):
         self.im = image
@@ -288,6 +297,20 @@ class Frame:
                     a,b = (int(re.sub("[,，]","",n) or 0) for n in pair.groups())
                     if 0 < a <= b:
                         return a,b
+
+    def potion_turns(self, reason):
+        """盾的剩余回合和掉血状态倒计时。战报、敌方文字和图标动画均不计入。"""
+        ward, dot = set(), set()
+        for text,x,y in self.words:
+            if not (246 <= x <= 402 and 275 <= y <= 680):
+                continue
+            left = re.fullmatch(r"回合[:：]([1-9][0-9]?)",text)
+            if left:
+                ward.add(int(left[1]))
+            timer = re.fullmatch(re.escape(reason)+r"[:：]([1-9][0-9]?)回合",text)
+            if timer:
+                dot.add(int(timer[1]))
+        return [next(iter(v)) if len(v)==1 else None for v in (ward,dot)]
 
     def damage(self, statuses):
         # 只认左侧玩家状态列。排除右上战报、右侧怪物和下方法术快捷栏。

@@ -13,7 +13,7 @@ from maa.custom_recognition import CustomRecognition
 from typing import Optional
 from custom.modals import button_point, compact, defeat_text, unknown_modal
 from custom.supervisor import pulse
-from custom.raid_vision import Frame
+from custom.raid_vision import Frame, same_potion_state
 from custom.modes import load_mode, LOCAL_RAID
 from custom.rules import (BUTTONS, RESULT_ROI, DEFEAT_WORDS, VICTORY_WORDS,
                           DAILY_REWARD_TITLE, ROOM_WORD, COMPLETE_WORD, PRESS_TO_FIGHT_MAX_NOT_READY)
@@ -561,8 +561,9 @@ class CombatCastFortressAct(CustomAction):
             battle.last_potion = None
             battle.unchanged_potions = 0
             return None
-        signature = (reason,frame.number(699),frame.number(726),frame.boss_health())
-        if signature == battle.last_potion and battle.unchanged_potions >= 4:
+        signature = (reason,frame.number(699),frame.number(726),frame.boss_health(),*frame.potion_turns(reason))
+        unchanged = same_potion_state(battle.last_potion,signature)
+        if unchanged and battle.unchanged_potions >= 4:
             hub.mark_fatal("连续四次小蓝瓶后状态、生命、魔力和敌方血量未变，停止消耗")
             return False
         pt = frame.potion(quick=True)
@@ -602,7 +603,7 @@ class CombatCastFortressAct(CustomAction):
                 return False
         if hub.should_stop():
             return False
-        battle.unchanged_potions = battle.unchanged_potions+1 if signature==battle.last_potion else 1
+        battle.unchanged_potions = battle.unchanged_potions+1 if unchanged else 1
         battle.last_potion = signature
         print(f"[Combat] 普通碑玩家{reason}，优先小魔力药水 {pt}，本回合不放堡垒")
         ctrl.post_click(*pt).wait()

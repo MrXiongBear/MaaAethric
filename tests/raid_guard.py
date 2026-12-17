@@ -286,6 +286,7 @@ def run_raid_guard():
     turn = Mock()
     turn.outcome.return_value = None
     turn.damage.return_value = "流血"
+    turn.potion_turns.return_value = [None,None]
     turn.number.side_effect = {699:1,726:1200,754:80000}.get
     turn.potion.return_value = (225,862)
     guard.wait = Mock(return_value=turn)
@@ -300,3 +301,30 @@ def run_raid_guard():
             assert reason in str(exc), exc
         assert guard.data["potions"] == initial+taps and guard.tap.call_count == taps
     print("[PASS] 四次无进展停止消耗，默认可超过 100 瓶，漏读血量仍有保护")
+    # 南瓜头第 22 至 26 回合，双方血蓝均未变，但厄运倒计时与护盾回合在推进。
+    from custom.raid_vision import same_potion_state
+    turn.damage.return_value = "厄运"
+    def counters(ward,dot):
+        frame = copy(f)
+        frame.words = [("回合：8",580,430),("厄运：6回合",294,202),("厄运",290,491)]
+        if ward:
+            frame.words.append((f"回合：{ward}",294,671))
+        if dot:
+            frame.words.append((f"厄运：{dot}回合",320,490))
+        assert frame.potion_turns("厄运")==[ward,dot]
+        return [ward,dot]
+    sequence = [counters(2,4),counters(1,3),counters(None,2),counters(2,None),counters(1,None)]
+    turn.potion_turns.side_effect = sequence+[sequence[-1]]*4
+    guard.tap.reset_mock()
+    try:
+        guard.fight()
+        raise AssertionError("停在同一帧未触发保护")
+    except Uncertain as exc:
+        assert "连续四次" in str(exc)
+    assert guard.tap.call_count==8
+    base=["厄运",1769,2629,3998752]
+    assert same_potion_state(base,base+[2,4])
+    assert same_potion_state(base+[2,None],base+[None,3])
+    assert not same_potion_state(base+[2,4],base+[2,3])
+    assert counters(None,None)==[None,None]
+    print("[PASS] 厄运与护盾回合推进时继续用药，漏读和重复帧不解除保护")

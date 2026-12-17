@@ -7,7 +7,7 @@ from maa.tasker import Tasker
 
 from custom.engine import (PROJECT_ROOT, build_adb_controller, detect_adb_endpoint,
                            GracefulStopRequested, ocr_screen_items)
-from custom.raid_vision import Frame, match, raid_targets, finish_class_change
+from custom.raid_vision import Frame, match, raid_targets, finish_class_change, same_potion_state
 from custom.raid_map import RaidMap, Spot, retry_delay, map_edges, map_motion
 from custom.state_manager import save_json_utf8_nobom, load_json_utf8
 from custom.supervisor import STALLED, pulse, finish, run_id, recovering
@@ -316,8 +316,8 @@ class Raid:
             self.data.update(turn=turn,hp=hp,ward=f.number(754),in_fight=True)
             if action=="小魔力药水":
                 health = f.boss_health()
-                signature = [reason,hp,f.number(726),health[0] if health else None]
-                unchanged = self.data.get("last_skip")==signature
+                signature = [reason,hp,f.number(726),health[0] if health else None,*f.potion_turns(reason)]
+                unchanged = same_potion_state(self.data.get("last_skip"),signature)
                 self.data["unchanged"] = self.data.get("unchanged",0)+1 if unchanged else 0
                 if self.data["unchanged"]>=4:
                     raise Uncertain("连续四次用药后双方血量、魔力及状态均未变，停止消耗药水")
