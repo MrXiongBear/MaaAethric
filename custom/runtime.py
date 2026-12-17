@@ -20,6 +20,8 @@ from custom.vision_utils import detect_background_shift, ensure_720p
 
 @dataclass(slots=True)
 class BattleContext:
+    last_potion: Optional[tuple] = None
+    unchanged_potions: int = 0
     in_battle_verified: bool = False
     battle_turn1_checked: bool = False
     verified_summon_count: int = -1

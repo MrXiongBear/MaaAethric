@@ -4,6 +4,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 import time
+from functools import lru_cache
+from pathlib import Path
 from maa.context import Context
 from maa.controller import Controller
 from maa.custom_action import CustomAction
@@ -11,6 +13,8 @@ from maa.custom_recognition import CustomRecognition
 from typing import Optional
 from custom.modals import button_point, compact, defeat_text, unknown_modal
 from custom.supervisor import pulse
+from custom.raid_vision import Frame
+from custom.modes import load_mode, LOCAL_RAID
 from custom.rules import (BUTTONS, RESULT_ROI, DEFEAT_WORDS, VICTORY_WORDS,
                           DAILY_REWARD_TITLE, ROOM_WORD, COMPLETE_WORD, PRESS_TO_FIGHT_MAX_NOT_READY)
 from custom.runtime import RuntimeHub, ctrl_long_press, parse_json_param, run_ocr_items, wait_until
@@ -519,6 +523,21 @@ class CombatRerollEscapeAct(CustomAction):
         return self._is_back_in_monument_room(context, last_chk)
 
 
+@lru_cache(maxsize=1)
+def damaging_statuses():
+    return tuple(load_mode(Path(__file__).resolve().parents[1], LOCAL_RAID)["damage_statuses"])
+
+
+def monument_damage(frame, read):
+    # 召唤物状态和敌人战报不属于玩家。沿用本地副本的玩家状态列及图标核对。
+    statuses = damaging_statuses()
+    reason = frame.damage(statuses)
+    if reason in ("", "状态栏不明"):
+        frame.refine_status(read)
+        reason = frame.damage(statuses)
+    return reason if reason != "状态栏不明" else ""
+
+
 class CombatCastFortressAct(CustomAction):
     """阶段 6：召唤物 >= 3 后稳定点击技能「堡垒 III」。"""
 
@@ -526,11 +545,80 @@ class CombatCastFortressAct(CustomAction):
         super().__init__()
         self.hub = hub
 
+    def _protect(self, context, ctrl):
+        """返回 None 才允许施放堡垒。灰色指令、未确认背包均不盲点。"""
+        hub = self.hub
+        image = ensure_720p(ctrl.post_screencap().wait().get())
+        if np.count_nonzero(image[1070:1130,466:598].min(2)>220) <= 60:
+            return hub.sleep(.12)
+        read = lambda im: run_ocr_items(context,im)
+        frame = Frame(image,read(image))
+        if not is_active_combat_command_panel(image,frame.items,hub.templates_dir):
+            return True
+        reason = monument_damage(frame,read)
+        battle = hub.battle
+        if not reason:
+            battle.last_potion = None
+            battle.unchanged_potions = 0
+            return None
+        signature = (reason,frame.number(699),frame.number(726),frame.boss_health())
+        if signature == battle.last_potion and battle.unchanged_potions >= 4:
+            hub.mark_fatal("连续四次小蓝瓶后状态、生命、魔力和敌方血量未变，停止消耗")
+            return False
+        pt = frame.potion(quick=True)
+        if not pt:
+            items = frame.at("物品",(380,1130,690,1260),True)
+            if hub.should_stop():
+                return False
+            if not items:
+                return hub.sleep(.15)
+            ctrl.post_click(*items).wait()
+            if not hub.sleep(.36):
+                return False
+            def bag(im):
+                f = Frame(im,read(im))
+                if (is_active_combat_command_panel(im,f.items,hub.templates_dir)
+                        or any(k in f.text for k in ("购买","支付","商店","花费","复活"))):
+                    return None
+                return f if any(k in f.text for k in ("药水","药剂","秘药","蘑菇")) else None
+            def visible(im):
+                f = bag(im)
+                pos = f.potion() if f else None
+                return pos if pos and pos[1] < 1235 else None
+            opened,im = wait_until(ctrl,hub,bag,max_wait=3)
+            pt = visible(im) if opened else None
+            if opened and not pt and hub.sleep(.35):
+                im = ctrl.post_screencap().wait().get()
+                pt = visible(im)
+                if not pt and bag(im) and not hub.should_stop():
+                    ctrl.post_swipe(320,1020,320,330,380).wait()
+                    if hub.sleep(.7):
+                        found,im = wait_until(ctrl,hub,visible,max_wait=3)
+                        pt = visible(im) if found else None
+            if not pt:
+                if not hub.should_stop():
+                    save_image_unicode(hub.project_root/"logs/smoke/monument_items.png",im)
+                    hub.mark_fatal("普通碑掉血状态下未能同时确认小魔力药水名称和蓝瓶，停止操作")
+                return False
+        if hub.should_stop():
+            return False
+        battle.unchanged_potions = battle.unchanged_potions+1 if signature==battle.last_potion else 1
+        battle.last_potion = signature
+        print(f"[Combat] 普通碑玩家{reason}，优先小魔力药水 {pt}，本回合不放堡垒")
+        ctrl.post_click(*pt).wait()
+        return hub.sleep(.7)
+
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         if self.hub.should_stop():
             return False
         ctrl = context.tasker.controller
         self.hub.battle.in_battle_verified = True
+        if self.hub.regular_policy:
+            protected = self._protect(context,ctrl)
+            if protected is not None:
+                return protected
+            if self.hub.should_stop():
+                return False
         fx = int(self.hub.skill_fallback_roi[0] + self.hub.skill_fallback_roi[2] / 2)
         fy = int(self.hub.skill_fallback_roi[1] + self.hub.skill_fallback_roi[3] / 2)
         if argv.box and argv.box.w > 0:

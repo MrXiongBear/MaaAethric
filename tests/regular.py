@@ -97,6 +97,54 @@ def run_regular():
     assert overlap["bfs_path_dirs"] == ["left"]
     assert len(graph("demeter3_overlap","all_monsters")["monsters"]) == 3
     print("[PASS] 狄蜜特第 3 层实拍，橙色门卫被玩家遮住时不当成宝箱，活动策略仍只选一个守卫")
+    from custom.combat import CombatCastFortressAct, monument_damage, damaging_statuses
+    from custom.raid_vision import Frame
+    from unittest.mock import Mock
+    clear, hurt = shot("no_damage"), shot("rot_burn")
+    safe, danger = read(clear), read(hurt)
+    assert monument_damage(Frame(hurt,danger), read) in ("燃烧","腐败")
+    other = safe + [("中毒",[510,580,40,20],1),("流血",[230,770,40,20],1)]
+    assert not monument_damage(Frame(clear,other),read)
+    for status in damaging_statuses():
+        assert monument_damage(Frame(clear,safe+[(status,[260,615,44,20],1)]),read)
+    act = CombatCastFortressAct(h)
+    bag = imread_utf8(PROJECT_ROOT/"resource/samples/local_raid/items_settled.png")
+    bag_words = read(bag)
+    # 灰色为敌方行动。用同一场战斗的亮起面板模拟下次玩家回合。
+    turn = hurt.copy()
+    turn[900:] = clear[900:]
+    turn_items = read(turn)
+    for frames,expected in (([hurt],0),([clear],0),([turn,bag],2),([turn,turn],1)):
+        h.reset_battle_state()
+        device = Mock()
+        device.post_screencap.return_value.wait.return_value.get.side_effect = frames
+        def words(_,img):
+            return bag_words if img is bag else turn_items if img is turn else safe if img is clear else read(img)
+        with patch("custom.combat.run_ocr_items",side_effect=words), patch.object(h,"sleep",return_value=True), patch(
+                "custom.combat.save_image_unicode"):
+            result = act._protect(None,device)
+        assert device.post_click.call_count == expected, (expected,result,device.post_click.call_args_list)
+        if expected == 2:
+            assert result and device.post_click.call_args.args == Frame(bag,bag_words).potion()
+        elif expected == 1:
+            assert not result and h.session.fatal_reason
+            h.session.fatal_reason = ""
+        elif frames[0] is clear:
+            assert result is None
+        else:
+            assert result is True
+    h.reset_battle_state()
+    device = Mock()
+    device.post_screencap.return_value.wait.return_value.get.return_value = turn
+    with patch("custom.combat.run_ocr_items",side_effect=words), patch.object(h,"sleep",return_value=True), patch.object(
+            Frame,"potion",return_value=(264,881)):
+        for _ in range(4):
+            assert act._protect(None,device)
+        assert not act._protect(None,device) and device.post_click.call_count==4
+        assert "连续四次" in h.session.fatal_reason
+        h.session.fatal_reason = ""
+    h.reset_battle_state()
+    print("[PASS] 普通碑燃烧腐败优先小蓝瓶，敌方与召唤物状态排除，灰色面板及未知物品栏不点药")
     locked=graph("white_only",regular_policy(h))
     assert locked["required_guard"] and len(locked["monsters"])==1
     from custom.regular import event_tag
