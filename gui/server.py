@@ -35,7 +35,7 @@ BASE_DIR = GUI_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.5.4"
 STATIC_DIR = GUI_DIR / "static"
 STATE_DIR = BASE_DIR / "state"
 LOGS_DIR = BASE_DIR / "logs"
