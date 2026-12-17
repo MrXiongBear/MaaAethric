@@ -94,13 +94,22 @@ class MonumentGuard:
     def close(self, f):
         self.tap(find_close_x_button(f.im, self.hub.templates_dir))
 
-    def clear_notices(self, f):
+    def clear_notices(self, f, *, class_list=False):
         previous = None
         for _ in range(13):
             if not has_banner(f):
                 return f
             action = banner_action(f)
-            if not action or not self.world(f) or not f.at("地图", (575, 1160, 719, 1275), True):
+            if class_list:
+                # 从状态页进入后才可能走此路径。横幅挡在职业页上方时，先核对当前职业卡和专精按钮。
+                safe = (f.at("御夫座-贝奥武夫",(372,300,697,1090))
+                        and f.at("强袭者",(372,300,697,1090))
+                        and f.at("设定专精",(372,300,697,1130),True)
+                        and f.at("通天等级",(372,300,697,1090))
+                        and not f.at("法术槽位") and not f.at("转换"))
+            else:
+                safe = self.world(f) and f.at("地图", (575, 1160, 719, 1275), True)
+            if not action or not safe:
                 self.stop("副本通知遮挡，未确认安全的顶部按钮")
             signature = tuple(t for t, x, y in f.words if y < 165)
             if signature == previous:
@@ -131,7 +140,10 @@ class MonumentGuard:
         if status_class(f) == "beowulf":
             print(f"[Guard] 检出贝奥武夫，准备切回{TARGET} / {SPECIALTY}")
             self.tap(f.at("更换职业", (20, 540, 255, 805), True), 1.6)
-            f = self.wait(Frame.class_page, "未确认职业列表")
+            f = self.wait(lambda s: s.class_page() or has_banner(s), "未确认职业列表")
+            if has_banner(f):
+                self.clear_notices(f,class_list=True)
+                f = self.wait(Frame.class_page, "通知关闭后未确认职业列表")
             if f.class_page() == "beowulf":
                 arrow = f.class_arrow("summoner")
                 if not arrow:
@@ -152,7 +164,20 @@ class MonumentGuard:
                 self.stop("未找到御夫座冠位召唤师和重装守卫")
             self.tap(pt)
             f = self.wait(free_conversion, "未核实目标职业、专精或免费转换按钮")
-            self.tap(free_conversion(f), 1.1)
+            for attempt in range(2):
+                if not self.hub.sleep(.55):
+                    raise GuardError("用户停止")
+                f = self.see()
+                if not free_conversion(f):
+                    if attempt:
+                        break
+                    self.stop("召唤师转换信息已变化，未点转换")
+                self.tap(free_conversion(f), 1.25)
+                if not free_conversion(self.see()):
+                    break
+                if attempt:
+                    self.stop("两次召唤师免费转换均未生效")
+                print("[Guard] 仍在召唤师免费转换页，复核后仅再试一次")
             self.close(finish_class_change(self.wait,self.tap,"summoner"))
             f = self.wait(lambda s: status_class(s) == "summoner", "转换后状态页职业不符，未开碑")
         self.close(f)

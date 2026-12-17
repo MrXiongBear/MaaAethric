@@ -29,6 +29,12 @@ def run_guard_tests(config):
         assert len(events)==12 and all(x>605 and y<105 for x,y in events[:2]), events
         assert events[5]==(665,72), events
         assert abs(events[6][0]-540)<25 and abs(events[7][1]-762)<20
+        sequence("mon_world mon_menu mon_beo beo_notice mon_list mon_next mon_detail mon_detail mon_chosen mon_next mon_status mon_menu mon_world")
+        guard.ensure_summoner()
+        events = [(e.x,e.y) for e in mock.events]
+        assert len(events)==12 and events[3]==(656,61) and events[4]==(665,72),events
+        assert events[6]==events[7] and abs(events[7][1]-762)<20
+        print("[PASS] 职业页突发副本横幅安全收起，召唤师免费转换无响应复核后仅补一次")
         sequence("mon_world mon_menu mon_status mon_menu mon_world")
         guard.ensure_summoner()
         assert len(mock.events)==4 and hub.session.summoner_verified
