@@ -290,6 +290,19 @@ class Raid:
         self.report(result, "已确认回到麦若普斯")
         return result
 
+    def interrupted_on_map(self):
+        """重启只回到地图时，保留进场额度，不能把未看到的结算猜成胜负。"""
+        if not self.data.get("in_fight"):
+            return
+        if not one_pending(self.data):
+            raise Uncertain("重启后进场与结算记录不符，请从麦若普斯地图重新启动")
+        if self.selected:
+            self.cooldown(self.selected,self.data["target"],900)
+        self.selected = None
+        count = self.data.get("interrupted",0)+1
+        self.data.update(in_fight=False,interrupted=count)
+        self.report("中断",f"重启后已回到地图，{self.data['target']} 未见结算，保留进场次数")
+
     def fight(self, resume=False):
         used = set(self.data.get("skills", ())) if resume else set()
         if not resume:
@@ -712,6 +725,10 @@ class Raid:
         return SWEEP_DONE
 
 
+def one_pending(data):
+    return data.get("fights",0)==data.get("wins",0)+data.get("losses",0)+data.get("interrupted",0)+1
+
+
 def same_battle(previous, frame):
     target = previous.get("target","")
     # 同一怪名在动画结束后可能被 OCR 多读一个尾部短横线，只容忍这个差异。
@@ -719,7 +736,7 @@ def same_battle(previous, frame):
     match = any(t.rstrip("-－")==title for t,x,y in frame.words if 0<=x<=332 and 115<=y<=211)
     return bool(title and title!="本地副本" and match
                 and previous.get("in_fight",True)
-                and previous.get("fights",0)==previous.get("wins",0)+previous.get("losses",0)+1)
+                and one_pending(previous))
 
 
 def resume_local(bot, previous, frame):
@@ -764,11 +781,12 @@ def run_raid(config, probe=False):
             f = bot.wait(lambda s: s.ready() or s.outcome() or s.world() or s.hall_exit(True),
                          "重启后未确认游戏画面", 35)
             if f.ready() or f.outcome():
-                if (not bot.data.get("in_fight") or
-                        bot.data["wins"]+bot.data["losses"]+1 != bot.data["fights"] or
+                if (not bot.data.get("in_fight") or not one_pending(bot.data) or
                         (f.ready() and not same_battle(bot.data, f))):
                     raise Uncertain("重启后无法核对正在进行的副本，请从麦若普斯地图启动")
                 bot.fight(resume=True)
+            else:
+                bot.interrupted_on_map()
             if not bot.unlimited and bot.data["fights"] >= bot.mode["max_fights"]:
                 if bot.data["wins"]+bot.data["losses"] >= bot.data["fights"]:
                     finish("本地副本场数已完成")

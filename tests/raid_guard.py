@@ -66,6 +66,19 @@ def run_raid_guard():
     from custom.local_raid import same_battle
     assert dash.ready() and same_battle(last,dash)
     assert not same_battle(dict(last,target="南瓜头"),dash)
+    lost = Raid(conf)
+    lost.report = Mock()
+    lost.selected = (322,1012)
+    lost.data.update(last,in_fight=True,fights=4,losses=3)
+    lost.interrupted_on_map()
+    lost.interrupted_on_map()
+    assert lost.data["fights"]==4 and lost.data["losses"]==3 and lost.data["wins"]==0
+    assert lost.data["interrupted"]==1 and not lost.data["in_fight"]
+    assert lost.selected is None and lost.map.blocked((322,1012))
+    assert not same_battle(lost.data,dash)
+    lost.data.update(fights=5,in_fight=True)
+    assert same_battle(lost.data,dash) and not same_battle(dict(lost.data,interrupted=0),dash)
+    print("[PASS] 重启只回到地图时，中断场次不算胜负、不返还次数，不影响下一场核验")
     from unittest.mock import patch
     pending=Raid(conf)
     pending.pending_battle=dict(last,in_fight=True)

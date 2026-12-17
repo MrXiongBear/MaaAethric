@@ -341,6 +341,7 @@ function showMode() {
     const where = data.area && data.target ? data.area + ' · ' : '';
     $('#raid-target').textContent = where + (data.target || '麦若普斯');
     $('#raid-count').textContent = (live ? '已进场 ' + (data.fights || 0) + ' · ' : '') +
+      (data.interrupted ? '中断 ' + data.interrupted + ' · ' : '') +
       ($('#raid-limit').valueAsNumber === 0 ? '持续巡查' : '0 不限');
     const record = data.records?.[data.target];
     const targetStats = record ? ' · 同名 ' + record.wins + ' 胜 ' + record.losses + ' 败' : '';

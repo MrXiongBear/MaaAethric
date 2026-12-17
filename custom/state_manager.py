@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -53,9 +54,28 @@ def save_json_utf8_nobom(path: Path, data: dict[str, Any]) -> None:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     content = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_bytes(content.encode("utf-8"))
-    os.replace(tmp, path)
+    # 界面读进度时 Windows 可能短暂拒绝替换。每次保存独占同目录临时文件，
+    # 只重试替换，绝不先删除目标或回退为原地覆盖。
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name+".", suffix=".tmp",
+                                         delete=False)
+    tmp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(content.encode("utf-8"))
+        for delay in (.01, .02, .04, .08, .16, .32, None):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError as exc:
+                if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def remaining_seconds(info: dict[str, Any], cooldown: int, now: float) -> float:

@@ -8,6 +8,31 @@ from custom.runtime import RuntimeHub
 
 
 def run_plans():
+    from unittest.mock import patch
+    from custom.state_manager import save_json_utf8_nobom, load_json_utf8
+    import os
+    with TemporaryDirectory() as temp:
+        dest = Path(temp)/"副本进度.json"
+        save_json_utf8_nobom(dest, {"turn":1})
+        replace = os.replace
+        busy = PermissionError("reader")
+        busy.winerror = 5
+        def blocked(src, dst):
+            assert src.parent==dst.parent and load_json_utf8(dst,{})=={"turn":1}
+            if swap.call_count<=3:
+                raise busy
+            replace(src,dst)
+        with patch("custom.state_manager.os.replace", side_effect=blocked) as swap:
+            save_json_utf8_nobom(dest, {"turn":2})
+            assert swap.call_count==4
+        with patch("custom.state_manager.os.replace",side_effect=busy) as swap, patch("custom.state_manager.time.sleep"):
+            try:
+                save_json_utf8_nobom(dest, {"turn":3})
+                raise AssertionError("持续占用未报错")
+            except PermissionError:
+                assert swap.call_count==7
+        assert load_json_utf8(dest,{})=={"turn":2} and list(dest.parent.iterdir())==[dest]
+        print("[PASS] 进度短时占用自动重试，持续占用保留完整旧文件并报错")
     cfg = load_config("event_monument_12f")
     a,b,c,d = cfg["mode"]["monument_order"]
     p,q,r,s = cfg["mode"]["four_paths"]

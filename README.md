@@ -1,4 +1,4 @@
-# MaaAethric v1.5.5 · 纪念碑与本地副本
+# MaaAethric v1.5.6 · 纪念碑与本地副本
 
 主控台勾选要打的碑，每座可固定路线或自动分配。按「座」计算所有勾选目标的总进场次数，按「轮」则每轮处理所有勾选的碑。战败或已过期且无续打入口的碑计入本次进场，均不算通关。冷却等待不计次数，断线续打不重复计数。三种玩法都可填 0 持续运行，点击开始后分别记住设置。
 
@@ -48,7 +48,7 @@
 
 ### 绿色便携版（免装 Python）
 
-发布包在 `dist\MaaAethric_v1.5.5_win64.zip`，完整解压后双击 `MaaAethric.vbs` 打开桌面客户端。包内自带精简 Python 3.12 运行时与 OCR 模型。
+发布包在 `dist\MaaAethric_v1.5.6_win64.zip`，完整解压后双击 `MaaAethric.vbs` 打开桌面客户端。包内自带精简 Python 3.12 运行时与 OCR 模型。
 
 ```bat
 :: 解压后目录里直接跑（不需要装 Python / 不需要 pip install）
@@ -58,7 +58,7 @@ start.cmd --test-raid     :: 只回放本地副本
 start.cmd --list-modes    :: 看有哪些玩法模式
 ```
 
-### 桌面客户端（v1.5.5）
+### 桌面客户端（v1.5.6）
 
 双击根目录的 **`MaaAethric.vbs`**：
 
