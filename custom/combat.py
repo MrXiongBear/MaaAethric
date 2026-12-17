@@ -223,6 +223,17 @@ class SummonCountReco(CustomRecognition):
         return None
 
 
+def frozen_press_frame(before, after, x, y):
+    """三次长按失败后，只记住前后完全静止且绿色进战按钮仍带黄色进度条的画面。"""
+    if x < 145 or y < 35 or not np.array_equal(before,after):
+        return None
+    band = after[y-35:y+35,x-145:x-70]
+    yellow = cv2.inRange(band,(35,145,211),(85,201,255))
+    green = cv2.inRange(band,(87,132,86),(144,193,143))
+    if (np.count_nonzero(yellow,axis=0)>=62).sum()>=5 and (np.count_nonzero(green,axis=0)>=62).sum()>=12:
+        return after.copy()
+
+
 class PressToFightReco(CustomRecognition):
     """通用「长按进入战斗」确认页识别器：全屏 OCR，不依赖按钮 ROI 与按钮颜色。"""
 
@@ -231,8 +242,16 @@ class PressToFightReco(CustomRecognition):
         self.hub = hub
 
     def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg):
-        if time.time() < self.hub.battle.press_to_fight_suppressed_until:
+        battle = self.hub.battle
+        now = time.time()
+        if now < battle.press_to_fight_suppressed_until:
             return None
+        if battle.frozen_press_frame is not None:
+            # 不阻塞其余识别器，也不刷新托管进度。画面一变就按原逻辑重新识别。
+            if (now < battle.press_to_fight_suppressed_until+150
+                    and np.array_equal(argv.image,battle.frozen_press_frame)):
+                return None
+            battle.frozen_press_frame = None
         box = find_press_to_fight_button(context, argv.image)
         if box is None:
             return None
@@ -401,6 +420,9 @@ class PressToFightConfirmAct(CustomAction):
             )
         suppress_sec = self.hub.battle.press_to_fight_suppress_sec
         self.hub.battle.press_to_fight_suppressed_until = time.time() + suppress_sec
+        self.hub.battle.frozen_press_frame = frozen_press_frame(img_pre,entry_img,px,py)
+        if self.hub.battle.frozen_press_frame is not None:
+            print("[PressToFight] 进战条停在同一位置，画面不变时额外暂停长按，最长 150 秒")
         self.hub.battle.press_to_fight_suppress_sec = min(60.0, suppress_sec * 2)
         self.hub.battle.press_to_fight_not_ready_streak = 0
         self.hub.floor.relocalize_pending = True

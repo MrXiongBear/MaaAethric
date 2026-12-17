@@ -1,4 +1,4 @@
-' MaaAethric v1.5.7 desktop launcher.
+' MaaAethric v1.5.8 desktop launcher.
 ' Starts gui\server.py with pythonw.exe so double-clicking shows no console window.
 ' The server binds a random loopback port and opens its own Edge app window.
 Option Explicit

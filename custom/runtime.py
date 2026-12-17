@@ -29,6 +29,7 @@ class BattleContext:
     reroll_count: int = 0
     press_to_fight_not_ready_streak: int = 0
     press_to_fight_suppressed_until: float = 0.0
+    frozen_press_frame: Optional[np.ndarray] = None
     press_to_fight_suppress_sec: float = PRESS_TO_FIGHT_SUPPRESS_SEC
 
 

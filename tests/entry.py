@@ -300,6 +300,33 @@ def run_test_010(config: dict[str, Any]) -> bool:
     hub.battle.press_to_fight_not_ready_streak = 0
     print(f"  [5] 抑制到期后恢复识别：长按 ({lp_resume[0].x},{lp_resume[0].y}) {lp_resume[0].duration}ms [PASS]")
 
+    from custom.combat import frozen_press_frame, PressToFightReco
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    # 索尔 5 层，进战条停在 16 像素。只在原熔断后阻止静止帧的重复长按。
+    still = np.zeros_like(img_confirm)
+    still[448:538,394:668] = (117,160,115)
+    assert frozen_press_frame(still,still,528,490) is None
+    still[448:538,394:410] = (58,174,235)
+    assert frozen_press_frame(still,img_combat,528,490) is None
+    battle = hub.battle
+    battle.frozen_press_frame = frozen_press_frame(still,still,528,490)
+    assert battle.frozen_press_frame is not None
+    battle.press_to_fight_suppressed_until = time.time()-1
+    reco = PressToFightReco(hub)
+    with patch("custom.combat.find_press_to_fight_button",return_value=None) as lookup:
+        for _ in range(12):
+            assert reco.analyze(None,SimpleNamespace(image=still.copy())) is None
+        lookup.assert_not_called()
+        reco.analyze(None,SimpleNamespace(image=img_combat))
+        assert lookup.call_count==1 and battle.frozen_press_frame is None
+        battle.frozen_press_frame = still
+        battle.press_to_fight_suppressed_until = time.time()-151
+        reco.analyze(None,SimpleNamespace(image=still))
+        assert lookup.call_count==2 and battle.frozen_press_frame is None
+    battle.press_to_fight_suppressed_until = 0
+    print("  [5b] 进战条冻结时暂停重复长按，画面变化或到期恢复识别 [PASS]")
+
     # [6] 双选项卡片落点：开启失败重试时下移，且不越出面板底部
 
     assert CARD_SELECT_RETRY_OFFSET_PX == 90, CARD_SELECT_RETRY_OFFSET_PX
