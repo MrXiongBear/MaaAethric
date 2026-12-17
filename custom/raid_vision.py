@@ -324,9 +324,14 @@ class Frame:
         # 多行状态相邻时经常拆成「厄」「运萎」或「危运」。只比对玩家侧的骷髅图标。
         if match(self.im,"doom",(220,270,266,685),.91):
             return "厄运"
-        if not any("暗行者" in t or "回合" in t or "50%" in t for t in words):
-            return "状态栏不明"
-        return ""
+        if any("暗行者" in t or "回合" in t or "50%" in t for t in words):
+            return ""
+        # 无盾且暗行者消失后，属性文字仍从 y=670 起每 20 像素向上排列。
+        # 要求底部相邻两行明确命中，避免同一行放大前后被读两遍，或误读敌方战报。
+        rows = {y for t,x,y in self.words if 263 <= x <= 370 and 646 <= y <= 674
+                and re.fullmatch(r"(?:T\.)?(?:Def|Res|Att|Mag|Dex|All|斯卡蒂)(?:[个↑↓]+|\+\d+%)?", t)}
+        expanded = all(any(abs(y-line)<=4 for y in rows) for line in (650,670))
+        return "" if expanded else "状态栏不明"
 
     def potion(self, quick=False):
         region = (25,805,695,900) if quick else (15,55,705,1265)

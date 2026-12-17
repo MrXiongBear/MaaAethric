@@ -59,6 +59,15 @@ def run_raid_guard():
     wet = shot("local_raid/wilt552")
     wet.refine_status(read)
     assert choose_turn(wet,mode,set())==("小魔力药水","枯萎")
+    bare = Frame(f.im.copy(),[])
+    bare.im[270:686,220:266] = 0
+    bare.words = [("斯卡蒂个个个",323,669),("斯卡蒂个个个",323,670),("Res个个",580,649)]
+    assert bare.damage(mode["damage_statuses"])=="状态栏不明"
+    bare.words.append(("Res个个",300,649))
+    assert bare.damage(mode["damage_statuses"])==""
+    bare.words.append(("枯菱",283,549))
+    assert bare.damage(mode["damage_statuses"])=="枯萎"
+    print("[PASS] 无暗行者与护盾时核对状态列末两行，重复行与敌方无效，掉血状态仍优先")
     bot.fight=Mock(return_value="胜利")
     bot.report=Mock()
     last=dict(target="南瓜头-无头骑士",turn=11,phase="暂停",updated=time.time(),potions=5,fights=1)
