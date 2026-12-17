@@ -390,13 +390,29 @@ class Raid:
         self.back_to_world()
         return ready
 
+    def convert_beowulf(self):
+        # 弹窗动画中按钮先出现，点击可能不生效。仅在两次核对免费目标后允许补一次。
+        for attempt in range(2):
+            self.wait(Frame.conversion,"未确认免费转换到目标职业")
+            self.sleep(.55)
+            f = self.see()
+            if not f.conversion():
+                if attempt:
+                    break
+                raise Uncertain("职业或免费转换按钮已变化，未点转换")
+            self.tap(f.conversion(),1.25)
+            if not self.see().conversion():
+                break
+            if attempt:
+                raise Uncertain("两次免费转换均未生效，停止重试")
+            self.report("准备","仍在同一免费转换页，复核后重试一次")
+        finish_class_change(self.wait,self.tap,"beowulf")
+
     def change_class(self):
         if not self.check_class():
             self.tap(self.menu().at("更换职业"),2.0)
             self.tap(self.find_beowulf())
-            f = self.wait(Frame.conversion, "未确认免费转换到目标职业")
-            self.tap(f.conversion())
-            finish_class_change(self.wait,self.tap,"beowulf")
+            self.convert_beowulf()
             self.back_to_world()
             if not self.check_class():
                 raise Uncertain("转换后职业复核失败")
@@ -554,6 +570,9 @@ class Raid:
     def prepare(self):
         # 上次停在地图/职业列表时先安全退回，再完整复核图层与职业。
         f = self.see()
+        if f.conversion():
+            self.close()
+            f = self.wait(lambda s:s.class_page()=="beowulf","未确认退回驯兽师列表")
         if f.class_continue():
             self.tap(f.class_continue(),1.15)
             f = self.see()

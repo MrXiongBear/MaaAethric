@@ -71,6 +71,24 @@ def run_local_raid():
     offer = extra(detail, ("转换", 340, 773))
     assert offer.conversion() and not extra(offer, ("消耗", 260, 550)).conversion()
     assert not extra(frames["class_list"], ("转换", 340, 773)).conversion()
+    pending = frames["beo_pending"]
+    assert pending.conversion()
+    nav.sleep = lambda _:None
+    events.clear()
+    seq=iter([pending,pending,frames["class_list"]])
+    pages=iter([pending,pending,pending,frames["beo_stats"]])
+    nav.see=lambda:next(pages)
+    nav.convert_beowulf()
+    assert events==[pending.conversion()]*2
+    events.clear()
+    seq=iter([pending])
+    pages=iter([extra(pending,("消耗",265,550))])
+    try:
+        nav.convert_beowulf()
+        raise AssertionError("付费页面不应转换")
+    except Uncertain:
+        assert not events
+    print("  [实机回放] 免费转职失效只补一次，复核出现消耗不点 [PASS]")
     assert bot.guild_entry(frames["outside"]) and bot.guild_entry(frames["guild"])
     assert frames["hall"].hall_exit() and not frames["fading"].hall_exit()
     assert frames["dim_exit"].hall_exit()[1] < 130
@@ -128,7 +146,7 @@ def run_local_raid():
         assert len(clicks) == expected and all(clicks)
     menu = extra(Frame(frames["outside"].im,[]), ("更换职业",158,929), ("状态",360,1040))
     ok = extra(Frame(detail.im,[]), ("职业更换成功",360,101), ("继续",360,1100))
-    queue = iter((frames["class_list"],frames["class_list"],offer,ok,frames["outside"]))
+    queue = iter((frames["class_list"],frames["class_list"],offer,offer,ok,ok,frames["outside"]))
     clicks = []
     checks = iter((False,True))
     bot.check_class = lambda: next(checks)
