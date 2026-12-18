@@ -23,8 +23,13 @@ def run_raid_guard():
     rest.report = Mock()
     remaining = []
     rest.sleep = lambda s: remaining.append(rest.data["retry_at"]-time.time())
-    rest.rest("战败保护","休整",900)
-    assert 899 < remaining[0] <= 900 and "retry_at" not in rest.data
+    rest.wait = Mock()
+    spot = rest.map.remember((302,682),"斯芬克斯",900)
+    assert rest.wait_for_retry()
+    assert 59 < remaining[0] <= 60 and "retry_at" not in rest.data
+    assert rest.map.spots == [spot] and rest.map.blocked((302,682))
+    assert not rest.map.blocked((515,682))
+    print("[PASS] 不限场巡完无目标只等一分钟，保留原怪冷却，其他目标仍可挑战")
     for bad_minutes in (-1, True, 1441):
         try:
             apply_plan(conf, dict(limit=0,duration_minutes=bad_minutes))
@@ -227,6 +232,7 @@ def run_raid_guard():
     assert not edge.guild_pin() and not edge.guild_row() and not edge.guild_travel()
     assert drawer.guild_row() and not drawer.guild_pin() and not jump.guild_pin()
     assert not focus.guild_travel() and detail.guild_travel() and not detail.guild_pin()
+    assert not Frame(detail.im,detail.items+[("支付",[210,840,80,30],1)]).guild_travel()
     for steps, count in (([edge,drawer,jump,focus],3),([edge,drawer,focus,focus],2),([focus],0)):
         bot.tap.reset_mock()
         bot.read_frame = Mock(side_effect=steps)
@@ -234,6 +240,26 @@ def run_raid_guard():
         assert bot.tap.call_count==count
     print("[PASS] 公会在地图外、地点列表跳转、自动收起、手动收起与目的地复核")
     overlap = shot("local_raid/guild_overlap")
+    gate = shot("local_raid/demeter_start")
+    assert not gate.world() and gate.monument_start() and not overlap.monument_start()
+    for word in ("点击进入","狄蜜特纪念碑","物品","地图","任务"):
+        assert not Frame(gate.im,[item for item in gate.items if word not in item[0]]).monument_start()
+    assert not Frame(gate.im,[(t,b,c) for t,b,c in gate.items if t!="狄蜜特纪念碑" or b[1]>85]).monument_start()
+    assert not Frame(gate.im,gate.items+[("地图选项",[88,153,72,32],1)]).monument_start()
+    startup = Raid(conf)
+    startup.sleep = startup.report = Mock()
+    startup.tap = Mock()
+    steps = iter([gate,gate,edge,drawer,jump,focus,detail,overlap])
+    def read_gate():
+        startup.last = next(steps)
+        return startup.last
+    startup.read_frame = read_gate
+    startup.layers, startup.change_class, startup.bind_guild = Mock(), Mock(), Mock()
+    startup.prepare()
+    assert startup.tap.call_args_list[0].args[0]==gate.at("地图",exact=True)
+    assert startup.tap.call_args_list[-1].args==(detail.guild_travel(),.9,1600)
+    startup.layers.assert_called_once_with(overlap)
+    print("[PASS] 狄蜜特门口先确认公会免费旅行，抵达才开副本，错名、缺入口和付费拒绝")
     assert overlap.world() and Raid.guild_entry(overlap)==(423,158)
     for word in ("点击进入","纪念碑公会","图鉴","物品","地图"):
         missing = Frame(overlap.im,[item for item in overlap.items if word not in item[0]])

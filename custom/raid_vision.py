@@ -123,6 +123,25 @@ class Frame:
     def town_marker(self):
         return match(self.im,"town",(240,16,475,132),.87)
 
+    def monument_start(self):
+        """碑门口的区域名会变成碑名。只供启动时导航回公会，不放宽副本巡查的地图判断。"""
+        from custom.screen_state import is_clean_overworld_image
+        from custom.state_manager import DEFAULT_MONUMENTS
+        if (not self.at("地图",(590,1175,715,1265),True)
+                or not self.at("物品",(430,1175,578,1265),True)
+                or not self.at("任务",(145,1175,278,1265),True)
+                or any(k in self.text for k in (DAILY_REWARD_TITLE,"世界副本已完成","本地副本活动",
+                                                 "主菜单","地图选项","回到地图","传送至此"))
+                or not self.layer_button() or not is_clean_overworld_image(self.im,ROOT.parent)):
+            return False
+        for name in DEFAULT_MONUMENTS:
+            if self.at(name,(310,45,410,86),True):
+                tag = self.at(name,(60,90,660,985),True)
+                if tag:
+                    x,y = tag
+                    return bool(self.at("点击进入",(x-90,y+10,x+90,y+80),True))
+        return False
+
     def refine_town(self, read):
         """副本火焰压住地名时，只在大地图底栏和图层都可见时重读顶部地名。"""
         if (not self.at("地图",(590,1175,715,1265),True)
@@ -269,7 +288,8 @@ class Frame:
             return pt[0]-35, pt[1]-48
 
     def guild_travel(self):
-        if self.on_travel_map() and self.at("纪念碑公会",(80,660,650,1025)) and self.at("公会大厅"):
+        if (self.on_travel_map() and self.at("纪念碑公会",(80,660,650,1025)) and self.at("公会大厅")
+                and not any(k in self.text for k in ("购买","支付","消耗","花费","解锁"))):
             return self.at("旅行至此",(135,750,585,1170),True)
 
     def field_travel(self):

@@ -35,7 +35,7 @@ BASE_DIR = GUI_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-APP_VERSION = "1.5.9"
+APP_VERSION = "1.5.10"
 STATIC_DIR = GUI_DIR / "static"
 STATE_DIR = BASE_DIR / "state"
 LOGS_DIR = BASE_DIR / "logs"
@@ -575,6 +575,24 @@ def _split_env_command(cmd: str) -> list[str]:
     return tokens
 
 
+def matching_edge_core(launcher: Path) -> Optional[Path]:
+    """系统入口缺少并行程序集清单时，只接受同一安装目录下逐字节相同的 Edge。"""
+    if launcher.parent.name != "Application" or launcher.parent.parent.name != "Edge":
+        return None
+    core = launcher.parents[2] / "EdgeCore"
+    try:
+        for version in core.iterdir():
+            if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version.name):
+                continue
+            candidate = version / "msedge.exe"
+            if (version / (version.name + ".manifest")).is_file() and candidate.is_file():
+                if launcher.read_bytes() == candidate.read_bytes():
+                    return candidate
+    except OSError:
+        return None
+    return None
+
+
 def open_app_window(url: str) -> str:
     """用 Edge app 模式弹无地址栏独立窗口；MAA_GUI_BROWSER_CMD 存在时改用测试替身命令。"""
     fake_cmd = os.environ.get("MAA_GUI_BROWSER_CMD", "").strip()
@@ -607,9 +625,9 @@ def open_app_window(url: str) -> str:
     except Exception:  # noqa: BLE001
         profile = BASE_DIR / "state" / "edge-profile"
         profile.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.Popen(
-        [
-            edge,
+    def launch(exe: str):
+        return subprocess.Popen([
+            exe,
             f"--app={url}",
             "--window-size=1020,700",
             "--window-position=140,70",
@@ -622,9 +640,18 @@ def open_app_window(url: str) -> str:
             "--disable-background-timer-throttling",
             "--disable-renderer-backgrounding",
             "--disable-backgrounding-occluded-windows",
-        ],
-        close_fds=True,
-    )
+        ], close_fds=True)
+
+    try:
+        proc = launch(edge)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 14001:
+            raise
+        alternate = matching_edge_core(Path(edge))
+        if alternate is None:
+            raise
+        proc = launch(str(alternate))
+        append_log("gui", f"[GUI] Edge 入口缺少组件清单，已从相同版本的 EdgeCore 启动 {alternate.parent.name}")
     _record_browser(proc, "edge-app")
     return "edge-app"
 

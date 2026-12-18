@@ -187,10 +187,21 @@ def run_gui_selftest() -> int:
 
 
 def _run_isolated_gui_selftest() -> int:
-    from gui.server import APP_VERSION  # noqa: PLC0415
+    from gui.server import APP_VERSION, matching_edge_core  # noqa: PLC0415
 
     print("\n================ GUI 薄壳自检 ================")
     tmp_dir = Path(tempfile.mkdtemp(prefix="maa-gui-test-"))
+    launcher = tmp_dir / "Edge" / "Application" / "msedge.exe"
+    alternate = tmp_dir / "EdgeCore" / "159.0.4402.55" / "msedge.exe"
+    launcher.parent.mkdir(parents=True)
+    alternate.parent.mkdir(parents=True)
+    launcher.write_bytes(b"current")
+    alternate.write_bytes(b"current")
+    check(matching_edge_core(launcher) is None, "组件清单缺失时拒绝备用入口")
+    (alternate.parent / "159.0.4402.55.manifest").write_bytes(b"test")
+    check(matching_edge_core(launcher)==alternate, "同版组件清单完整时找到备用窗口")
+    alternate.write_bytes(b"another")
+    check(matching_edge_core(launcher) is None, "拒绝内容不同的浏览器入口")
     fake_child = tmp_dir / "fake_child.py"
     fake_child.write_text(FAKE_CHILD, encoding="utf-8")
     instance_file = tmp_dir / "gui.lock"

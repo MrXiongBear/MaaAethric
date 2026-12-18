@@ -106,7 +106,7 @@ class Raid:
             raise Uncertain("无法绑定模拟器")
 
     def report(self, phase, message):
-        if phase not in ("等待新怪","战败保护","等待冷却"):
+        if phase not in ("等待新怪","等待冷却"):
             self.data.pop("retry_at",None)
         if self.pending_battle and phase in ("暂停","停止"):
             # 新任务首次识别未通过时保留旧任务的回合、原始时间和药量，不延长可接管时限。
@@ -596,9 +596,13 @@ class Raid:
                 break
             self.close()
             f = self.see()
-        f = self.wait(lambda s:s.world() or s.hall_exit(allow_approach=True),
-                      "请从麦若普斯地图或纪念碑公会大厅启动",8)
-        if not f.world():
+        f = self.wait(lambda s:s.world() or s.hall_exit(allow_approach=True) or s.monument_start(),
+                      "请从麦若普斯地图、纪念碑门口或纪念碑公会大厅启动",8)
+        if not f.world() and f.monument_start():
+            self.report("公会","已确认纪念碑门口，先返回麦若普斯纪念碑公会")
+            self.return_to_guild()
+            f = self.last
+        elif not f.world():
             self.exit_hall(f)
             f = self.last
         self.layers(f)
@@ -627,6 +631,11 @@ class Raid:
             self.map.focus = Spot((390,670),"公会",0)
             return True
         spot = min(self.map.spots,key=lambda s:s.until)
+        if self.unlimited and spot.until-time.monotonic() > 60:
+            # 本轮已巡完，单怪冷却不能阻止下轮发现其他目标，也不能提前清掉冷却。
+            self.rest("等待新怪","本轮未找到可打目标，60 秒后复查，保留单怪冷却",60)
+            self.wait(Frame.world,"复查前未确认麦若普斯地图")
+            return True
         self.map.focus = spot if spot.area==CENTRE else None
         self.data["retry_at"] = time.time()+max(0,spot.until-time.monotonic())
         when = time.strftime("%H:%M:%S",time.localtime(self.data["retry_at"]))
@@ -715,9 +724,6 @@ class Raid:
                 if not self.unlimited and self.data["losses"] >= self.mode["max_defeats"]:
                     return "达到战败保护上限"
                 if result == "战败":
-                    if self.unlimited and self.data["losses"] % self.mode["max_defeats"] == 0:
-                        self.rest("战败保护", "累计两次落败，休整 15 分钟后继续",900)
-                        self.wait(Frame.world, "休整后地图未就绪")
                     return "复活"
                 self.sleep(.8)
                 self.wait(Frame.world,"结算后地图未就绪")

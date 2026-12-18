@@ -281,5 +281,23 @@ def run_local_raid():
     assert bot.map.focus and not bot.map.blocked(west)
     assert bot.data["records"][bot.map.focus.name] == dict(wins=0,losses=0)
     assert "retry_at" not in bot.data
+    for limit, expected in ((0,"复活"),(5,"达到战败保护上限")):
+        bot = Raid(dict(config,mode=dict(mode,max_fights=limit)))
+        bot.last = frames["south2"]
+        bot.data.update(fights=1,losses=1)
+        queue = iter([frames["sphinx"]])
+        bot.see = see
+        bot.tap = bot.report = bot.save = lambda *_: None
+        def lose():
+            bot.data.update(fights=2,losses=2)
+            bot.cooldown(bot.selected,bot.data["target"],900)
+            bot.last = frames["outside"]
+            return "战败"
+        bot.fight = lose
+        delays = []
+        bot.sleep = delays.append
+        assert bot.explore(landing=True)==expected
+        assert not delays and bot.map.blocked(bot.selected)
+    print("[PASS] 不限场两败后立刻继续巡查，保留单怪冷却和限场两败保护")
     print("  [冷却] 七次复查仅一次开详情，移动识别、同名异怪、等待到期通过")
     print(f"  [本地副本] {len(frames)} 帧回放、胜负结算、停机与药水上限通过 [PASS]")
