@@ -6,3 +6,9 @@ state/
 .scratch/
 STOP.txt
 config/user.json
+
+# Local build and release artifacts (release archives are distributed via GitHub Releases)
+dist/
+build/
+runtime/
+.pytest_cache/

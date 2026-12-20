@@ -50,7 +50,7 @@
 
 ### 绿色便携版（免装 Python）
 
-发布包在 `dist\MaaAethric_v1.5.10_win64.zip`，完整解压后双击 `MaaAethric.vbs` 打开桌面客户端。包内自带精简 Python 3.12 运行时与 OCR 模型。
+在 [GitHub Releases](https://github.com/MrXiongBear/MaaAethric/releases/latest) 下载最新的 `MaaAethric_v1.5.10_win64.zip`，完整解压后双击 `MaaAethric.vbs` 打开桌面客户端。包内自带精简 Python 3.12 运行时与 OCR 模型。
 
 ```bat
 :: 解压后目录里直接跑（不需要装 Python / 不需要 pip install）
@@ -59,6 +59,18 @@ start.cmd --test-all      :: 全部离线单测与桌面自检
 start.cmd --test-raid     :: 只回放本地副本
 start.cmd --list-modes    :: 看有哪些玩法模式
 ```
+
+### 从源码运行（Windows）
+
+仓库保存源码、测试、配置、模板和离线样本，不包含虚拟环境、运行日志、状态文件与便携运行时。需要 Python 3.12，然后在仓库根目录执行：
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\start.cmd
+```
+
+需要自定义本机 MuMu 路径时，把 `config/user.example.json` 复制为 `config/user.json` 再修改；`config/user.json`、`logs/`、`state/` 和 `dist/` 均不会进入 Git 历史。
 
 ### 桌面客户端（v1.5.10）
 
@@ -87,6 +99,7 @@ MaaAethric\
 ├── tests/                          # 回放、自检调度与回归断言
 ├── start.cmd                       # Windows 一键启动脚本（纯 ASCII + CRLF + 无 BOM）
 ├── MaaAethric.vbs                  # 桌面客户端启动器（pythonw 静默起 gui/server.py，双击无黑框）
+├── requirements.txt                # 从源码运行所需 Python 依赖（便携包已内置运行时）
 ├── gui/                            # 桌面客户端薄壳（纯标准库，不 import cv2/maa）
 │   ├── server.py                   # 本地 HTTP 服务 + 子进程托管 + 心跳看门狗 + 单实例锁
 │   ├── static/                     # 暗色前端（index.html / app.js / style.css）
