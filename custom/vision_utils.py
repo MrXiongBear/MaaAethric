@@ -820,7 +820,9 @@ def extract_minimap_platform_graph(
     image: np.ndarray,
     templates_dir: Optional[Path | str] = None,
     blocked_edges: Optional[set[tuple[int, str]]] = None,
-    *, regular_policy=None,
+    *,
+    regular_policy=None,
+    excluded_open_gates: Optional[list[tuple[int, int]]] = None,
 ) -> dict[str, Any]:
     """从小地图界面提取离散石台连通图、玩家/绿边怪石台映射及最短跳转 BFS 路径。
 
@@ -961,6 +963,7 @@ def extract_minimap_platform_graph(
     monsters_xy: list[tuple[int, int]] = list(monsters_info["monster_centers"])
     required_guard = None
     open_gates = []
+    blocked_gates = []
     if regular_policy and player_xy is not None:
         from custom.regular import white_guardians, exits
         whites = white_guardians(img,player_xy,monsters_xy)
@@ -968,6 +971,16 @@ def extract_minimap_platform_graph(
             monsters_xy.extend(whites)
         if not monsters_xy:
             open_gates, blocked_gates = exits(img,whites)
+            # 修复记录（Antigravity / Gemini Helium, 2026-12-19）：
+            # 瓦肯纪念碑第 3 层实机出现火盆拱门 P1 被 exits() 误判为空门，压制了 P0/P3 堵门守卫。
+            # 这里按坐标排除已被实机核验确认无「开启之门」的假空门（跨重定位稳定，<=45px），
+            # 当有效空门归零且仍有堵门守卫时，自动回退到原有的 required_guard 清剿流程。
+            if excluded_open_gates:
+                open_gates = [
+                    pt
+                    for pt in open_gates
+                    if not any((pt[0] - ex) ** 2 + (pt[1] - ey) ** 2 <= 45 ** 2 for ex, ey in excluded_open_gates)
+                ]
             if regular_policy == "minimap_green_monsters" and not open_gates and blocked_gates:
                 required_guard = blocked_gates[0]
                 monsters_xy.append(required_guard)
@@ -1103,6 +1116,7 @@ def extract_minimap_platform_graph(
         "monsters": monsters_xy,
         "required_guard": required_guard,
         "open_gates": open_gates,
+        "blocked_gates": blocked_gates,
         "monster_count": len(monsters_xy),
         "monster_platform_ids": monster_pids,
         "platform_monsters": platform_monsters,
@@ -1118,10 +1132,19 @@ def parse_minimap_navigation(
     image: np.ndarray,
     templates_dir: Optional[Path | str] = None,
     blocked_edges: Optional[set[tuple[int, str]]] = None,
-    *, regular_policy=None,
+    *,
+    regular_policy=None,
+    excluded_open_gates: Optional[list[tuple[int, int]]] = None,
 ) -> dict[str, Any]:
     """解析小地图：离散石台连通图 + 玩家/绿边怪石台映射 + BFS 最短跳转路径 + 最近方位优先级。"""
-    graph_info = extract_minimap_platform_graph(image, templates_dir, blocked_edges=blocked_edges, regular_policy=regular_policy)
+    # 透传 excluded_open_gates（Antigravity / Gemini Helium, 2026-12-19），避免假空门反复压制堵门守卫。
+    graph_info = extract_minimap_platform_graph(
+        image,
+        templates_dir,
+        blocked_edges=blocked_edges,
+        regular_policy=regular_policy,
+        excluded_open_gates=excluded_open_gates,
+    )
     monsters: list[tuple[int, int]] = graph_info["monsters"]
     player = graph_info["player"]
 

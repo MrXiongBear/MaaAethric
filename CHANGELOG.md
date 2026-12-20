@@ -1,5 +1,25 @@
 # CHANGELOG
 
+## v1.5.10-fix1 — 2026-12-19（本地修复）
+
+- **修复者**：`Antigravity`（模型：`Gemini Helium`）
+- **问题现象**：第 4 轮「瓦肯纪念碑 · 房间 3 OF 13」（`regular_monument_mixed`，`"monsters": "event"`）连续 3 次触发 5 分钟无进展超时（09:57:18 → 10:02:18 → 10:08:06 → 10:13:50），两次自动重启 MuMu 后仍在 `P1 ↔ P2` 间无限横跳并最终停机。
+- **根本原因**：
+  1. `white_guardians()` 虽正确识别出 `P0` / `P3` 两只堵门守卫，但 `P1` 拱门前的火盆使 `regular_arch_large` 模板以 `0.737` 分误命中为 `open_gates=[(158, 822)]`，压制了 `required_guard` 逻辑，导致小地图持续判定 `目标怪=0@[]` 并跳过打怪标签扫描。
+  2. `FloorNavigator.sync_from_minimap_graph()` 每次重开小地图都清空 `gate_searched_platforms`，造成刚验证“P1 无门”的记忆立即丢失，重新锁定唯一带 `has_arch_hint` 的 `P1`。
+  3. 搜门巡检在 `P1 ↔ P2` 往返时被「6 帧回弹」误判为未确认位移（回弹差 `0.002 ~ 0.029`），反复强制重开小地图形成闭环死锁。
+- **修复方式**：
+  1. **支持按坐标排除已被实机证伪的假空门**（不依赖特定火盆颜色阈值）：在 [vision_utils.py](custom/vision_utils.py) 的 `extract_minimap_platform_graph()` / `parse_minimap_navigation()` 中新增可选参数 `excluded_open_gates`，并在返回值中补充 `blocked_gates`；排除假空门后若 `open_gates` 为空且 `blocked_gates` 非空，自动回退既有 `required_guard` 逻辑清剿堵门守卫。
+  2. **跨开图保留已搜无门石台并建立假空门证伪状态机**：在 [floor_navigator.py](custom/floor_navigator.py) 中不再于 `sync_from_minimap_graph()` 清空 `gate_searched_platforms`，改为按石台质心（`<=45px`）迁移；新增 `rejected_open_gates`、`last_open_gates`、`last_blocked_gates`、`open_gate_platform_points`、`gate_miss_counts` 及 `record_open_gate_miss()` / `try_reject_false_open_gates()`。
+  3. **OCR 二次复核 + 避免搜门阶段 6 帧回弹误判**：在 [floor_explore.py](custom/floor_explore.py) 的 `_stable_minimap_parse()` 和 `target_info()` 中透传 `excluded_open_gates`；候选空门台首帧未见「开启之门」时先等 `0.35s` 复核 OCR（防止单帧漏读误拉黑真门），仍无门且全部候选空门均已证伪时剔除假空门并立即重开小地图切换清剿堵门守卫；仅在非搜门阶段启用 6 帧历史非逆向回弹比对。
+- **改动文件清单**：
+  - `custom/vision_utils.py`
+  - `custom/floor_navigator.py`
+  - `custom/floor_explore.py`
+  - `tests/regular.py`
+  - `resource/samples/regular/vulcan3_brazier_arch.png`（固化自 `logs/smoke/live_floor_03_platform_graph.png`）
+  - `CHANGELOG.md`
+
 ## v1.5.10 — 2026-12-18
 
 - 系统 Edge 因缺少组件清单而报错 14001 时，自动核对相同版本的 EdgeCore 打开桌面客户端，不改动系统浏览器。

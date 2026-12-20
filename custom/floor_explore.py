@@ -53,7 +53,14 @@ def regular_policy(hub):
 def target_info(hub, img):
     if not hub.regular_policy:
         return detect_minimap_green_monsters(img)
-    graph = parse_minimap_navigation(img, hub.templates_dir, regular_policy=regular_policy(hub))
+    # 同步排除已证伪的假空门（Antigravity / Gemini Helium, 2026-12-19），保证终检与常规重定位口径一致。
+    excluded = hub.floor.navigator.rejected_open_gates or None
+    graph = parse_minimap_navigation(
+        img,
+        hub.templates_dir,
+        regular_policy=regular_policy(hub),
+        excluded_open_gates=excluded,
+    )
     return dict(graph, monster_count_est=graph["monster_count"],
                 has_remaining=graph["player"] is None or bool(graph["monster_count"]))
 
@@ -451,7 +458,13 @@ class ExploreNormalFloorAct(CustomAction):
 
     def _stable_minimap_parse(self, ctrl: Controller, first_img: np.ndarray) -> tuple[dict[str, Any], np.ndarray]:
         """小地图面板淡入期间解析会少台（实测首帧只出 2 台、真实 8 台），连采几帧取台数最多且定位有效的一次。"""
-        best = parse_minimap_navigation(first_img, self.hub.templates_dir, regular_policy=regular_policy(self.hub))
+        excluded = self.hub.floor.navigator.rejected_open_gates or None
+        best = parse_minimap_navigation(
+            first_img,
+            self.hub.templates_dir,
+            regular_policy=regular_policy(self.hub),
+            excluded_open_gates=excluded,
+        )
         best_img = first_img
         prev_count = len(best.get("platforms", [])) if best.get("player") is not None else -1
         for _ in range(2):
@@ -460,7 +473,12 @@ class ExploreNormalFloorAct(CustomAction):
             if not self.hub.sleep(0.18):
                 break
             img = ctrl.post_screencap().wait().get()
-            info = parse_minimap_navigation(img, self.hub.templates_dir, regular_policy=regular_policy(self.hub))
+            info = parse_minimap_navigation(
+                img,
+                self.hub.templates_dir,
+                regular_policy=regular_policy(self.hub),
+                excluded_open_gates=excluded,
+            )
             cnt = len(info.get("platforms", []))
             if info.get("player") is not None and (best.get("player") is None or cnt > len(best.get("platforms", []))):
                 best, best_img = info, img
@@ -871,7 +889,42 @@ class ExploreNormalFloorAct(CustomAction):
                 return True
 
         if nav.has_platform_graph():
+            # 修复记录（Antigravity / Gemini Helium, 2026-12-19）：
+            # 若当前石台被小地图判为「空门候选」且本层存在堵门守卫，首帧没读到「开启之门」时
+            # 先短暂等待复核一帧 OCR（防转场偶发漏读误拉黑真门）；二次仍无门则记入失配次数，
+            # 当全部候选空门均已证伪时剔除假空门并立刻重开小地图切换清剿堵门守卫。
+            cur_pid = nav.current_platform_id
+            if (
+                self.hub.regular_policy == "minimap_green_monsters"
+                and cur_pid in nav.open_gate_platform_points
+                and nav.last_blocked_gates
+            ):
+                if nav.gate_miss_counts.get(cur_pid, 0) == 0 and self.hub.sleep(0.35):
+                    recheck_img = ensure_720p(ctrl.post_screencap().wait().get())
+                    for t, b, _ in run_ocr_items(context, recheck_img, roi=(80, 110, 570, 810)):
+                        if "开启之门" in t:
+                            gx, gy = int(b[0] + b[2] / 2), int(b[1] + b[3] / 2)
+                            print(
+                                f"[Explore] 复核点击「开启之门」({gx}, {gy})，并执行防跳过等待 {self.hub.chest_ui_settle_ms}ms..."
+                            )
+                            ctrl.post_click(gx, gy).wait()
+                            time.sleep(max(0.85, self.hub.chest_ui_settle_ms / 1000.0))
+                            return True
+                    # 当帧与复核帧均未扫到「开启之门」，累计 2 次确认无门。
+                    nav.record_open_gate_miss(cur_pid, count=2)
+                else:
+                    nav.record_open_gate_miss(cur_pid, count=1)
             nav.mark_current_platform_no_gate()
+            if (
+                self.hub.regular_policy == "minimap_green_monsters"
+                and nav.try_reject_false_open_gates(min_misses=2)
+            ):
+                print(
+                    "[Explore][Regular] 候选空门已全部实机核验无「开启之门」，"
+                    "剔除假空门并重开小地图切换清剿堵门守卫！"
+                )
+                self.hub.floor.relocalize_pending = True
+                return True
             passable_now = detect_dpad_passable(img_now, self.hub.templates_dir)
             gate_dir = nav.next_platform_move(passable_now, self.hub.floor.nav_priority)
             if gate_dir is not None:
@@ -967,8 +1020,9 @@ class ExploreNormalFloorAct(CustomAction):
                         ),
                     }
 
-        # 2. 最近 6 帧历史非零净位移回弹比对（排除净位移为 (0,0) 的合法原路折返；两步前已由上面处理，此处查 2~6 步历史）
-        if shift["moved"] and not bounced and len(nav.recent_step_frames) >= 2:
+        # 2. 小地图石台连通图重定位：搜门阶段允许正常折返，仅在非搜门阶段比对最近 6 帧历史非零净位移回弹
+        # （Antigravity / Gemini Helium, 2026-12-19：避免搜门巡检经过相同起点/中台时被误判 6 帧回弹而反复强制开图）。
+        if shift["moved"] and not bounced and not nav.minimap_verified_clear and len(nav.recent_step_frames) >= 2:
             net_dx, net_dy = DIR_DELTAS[direction]
             hist_list = list(nav.recent_step_frames)
             for back_steps in range(1, len(hist_list) + 1):

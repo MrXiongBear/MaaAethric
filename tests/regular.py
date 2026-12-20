@@ -240,3 +240,74 @@ def run_regular():
         assert select_best_chest(titles,["钥匙","欧币"],offset_y=dy)["slot"]=="right"
         assert select_best_chest(titles[:2],offset_y=dy)["slot"]=="left"
     print("[PASS] 华丽优先、移位和普通宝箱回退（模拟识别文字）")
+    # 回归测试（Antigravity / Gemini Helium, 2026-12-19）：
+    # 瓦肯纪念碑第 3 层 P1 火盆拱门误判为 open_gates，压制 P0/P3 堵门守卫，叠加失忆与 6 帧回弹死锁。
+    vulcan = shot("vulcan3_brazier_arch")
+    g_raw = parse_minimap_navigation(vulcan, h.templates_dir, regular_policy="minimap_green_monsters")
+    assert g_raw["open_gates"] and g_raw["blocked_gates"] and not g_raw["required_guard"], g_raw
+    h.sync_floor(3, 13)
+    h.regular_policy = "minimap_green_monsters"
+    nav = h.floor.navigator
+    nav.reset(3)
+    nav.sync_from_minimap_graph(g_raw)
+    nav.sync_from_minimap_graph(g_raw)
+    assert nav.minimap_verified_clear and nav.open_gate_platform_points and nav.last_blocked_gates
+    fake_pid = next(iter(nav.open_gate_platform_points.keys()))
+    nav.current_platform_id = fake_pid
+    nav.mark_current_platform_no_gate()
+    # 跨开图同步后仍须保留已搜无门石台记录（不再清空）
+    nav.sync_from_minimap_graph(g_raw)
+    assert fake_pid in nav.gate_searched_platforms, nav.gate_searched_platforms
+    # 模拟在假空门台首帧未见「开启之门」，但二次 OCR 复核命中真门 -> 点击过层且不拉黑
+    fake_ctrl = Mock()
+    fake_ctx = SimpleNamespace(tasker=SimpleNamespace(controller=fake_ctrl))
+    argv = SimpleNamespace(image=vulcan, box=(0, 0, 720, 1280), task_detail=None, node_name="Explore")
+    nav.reset(3)
+    nav.sync_from_minimap_graph(g_raw)
+    nav.sync_from_minimap_graph(g_raw)
+    nav.current_platform_id = fake_pid
+    h.floor.relocalize_pending = False
+    h.floor.steps_since_battle = 0
+    fake_ctrl.post_screencap.return_value.wait.return_value.get.return_value = vulcan
+    with patch("custom.floor_explore.run_ocr_items", side_effect=[[], [("开启之门", [300, 350, 100, 40], 0.99)]]), patch.object(
+        h, "sleep", return_value=True
+    ), patch("custom.floor_explore.time.sleep"), patch.object(explore, "_need_relocalize", return_value=False):
+        assert explore.run(fake_ctx, argv)
+    assert fake_ctrl.post_click.call_args.args == (350, 370)
+    assert not nav.rejected_open_gates
+    # 模拟在假空门台连续两帧 OCR 均无「开启之门」-> 剔除假空门并切回打堵门守卫
+    fake_ctrl.reset_mock()
+    h.floor.relocalize_pending = False
+    with patch("custom.floor_explore.run_ocr_items", side_effect=[[], []]), patch.object(
+        h, "sleep", return_value=True
+    ), patch.object(explore, "_need_relocalize", return_value=False):
+        assert explore.run(fake_ctx, argv)
+    assert nav.rejected_open_gates and not nav.minimap_verified_clear and h.floor.relocalize_pending
+    g_fixed = parse_minimap_navigation(
+        vulcan,
+        h.templates_dir,
+        regular_policy="minimap_green_monsters",
+        excluded_open_gates=nav.rejected_open_gates,
+    )
+    assert not g_fixed["open_gates"] and g_fixed["required_guard"] == (313, 595) and g_fixed["monster_count"] == 1, g_fixed
+    nav.sync_from_minimap_graph(g_fixed)
+    assert not nav.minimap_verified_clear and nav.monster_platforms
+    # 搜门阶段（minimap_verified_clear=True）允许合法巡检折返，不误判 6 帧回弹
+    nav.reset(3)
+    nav.sync_from_minimap_graph(g_raw)
+    nav.sync_from_minimap_graph(g_raw)
+    nav.recent_step_frames.extend([(vulcan, "up"), (vulcan, "left"), (vulcan, "right")])
+    h.floor.prev_step_frame = None
+    h.floor.prev_step_dir = None
+    h.floor.relocalize_pending = False
+    moved_shift = dict(moved=True, mask_ratio=0.45, mag=312.0, reason="背景平移")
+    rewind_hit = dict(moved=False, mask_ratio=0.007, mag=0.0, reason="画面一致")
+    with patch("custom.floor_explore.wait_scene_steady", return_value=vulcan), patch(
+        "custom.floor_explore.detect_background_shift", side_effect=[moved_shift, rewind_hit]
+    ), patch("custom.floor_explore.render_shift_debug_image"), patch("custom.floor_explore.save_image_unicode"):
+        explore._step_direction(Mock(), vulcan, "left")
+    assert not h.floor.relocalize_pending
+    # 换新楼层清空假空门排查记录
+    nav.reset(4)
+    assert not nav.rejected_open_gates and not nav.gate_miss_counts
+    print("[PASS] 瓦肯第 3 层火盆假空门证伪：跨开图保留已搜台、二次复核保护真门、剔除后回退打堵门守卫、搜门阶段不误触发6帧回弹")

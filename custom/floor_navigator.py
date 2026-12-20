@@ -125,6 +125,13 @@ class FloorNavigator:
     zero_frames: int = 0
     hop_history: deque[tuple[int, int, float]] = field(default_factory=lambda: deque(maxlen=12))
     pingpong_blocks: int = 0
+    # 修复记录（Antigravity / Gemini Helium, 2026-12-19）：
+    # 跨开图保留已核验无门的石台及假空门坐标，防止重定位后失忆反复锁死 P1 假空门。
+    rejected_open_gates: list[tuple[int, int]] = field(default_factory=list)
+    last_open_gates: list[tuple[int, int]] = field(default_factory=list)
+    last_blocked_gates: list[tuple[int, int]] = field(default_factory=list)
+    open_gate_platform_points: dict[int, list[tuple[int, int]]] = field(default_factory=dict)
+    gate_miss_counts: dict[int, int] = field(default_factory=dict)
 
     def take_force_rebuild(self) -> bool:
         """取走「下一次小地图同步必须整层重建」标记。"""
@@ -141,6 +148,10 @@ class FloorNavigator:
         self.monster_platforms = {}
         self.gate_platform_id = None
         self.gate_searched_platforms = set()
+        self.last_open_gates = []
+        self.last_blocked_gates = []
+        self.open_gate_platform_points = {}
+        self.gate_miss_counts = {}
         self.planned_target_pid = None
         self.planned_pids = []
         self.planned_dirs = []
@@ -179,6 +190,12 @@ class FloorNavigator:
         self.monster_platforms = {}
         self.gate_platform_id = None
         self.gate_searched_platforms = set()
+        # 换新楼层时彻底清空假空门排查记录，避免跨层污染真实出口。
+        self.rejected_open_gates = []
+        self.last_open_gates = []
+        self.last_blocked_gates = []
+        self.open_gate_platform_points = {}
+        self.gate_miss_counts = {}
         self.last_player_mm_xy = None
         self.planned_target_pid = None
         self.planned_pids = []
@@ -271,6 +288,8 @@ class FloorNavigator:
         old_platforms = dict(self.platforms)
         old_visited = set(self.visited_platforms)
         old_gate_pid = self.gate_platform_id
+        old_gate_searched = set(self.gate_searched_platforms)
+        old_gate_miss_counts = dict(self.gate_miss_counts)
 
         self.platforms = {}
         self.platform_graph = {}
@@ -300,7 +319,29 @@ class FloorNavigator:
         self.blocked_platform_edges = set()
         self.visited_platforms = {remap[a] for a in old_visited if a in remap}
         self.gate_platform_id = remap.get(old_gate_pid) if old_gate_pid is not None else None
-        self.gate_searched_platforms = set()
+        # 修复记录（Antigravity / Gemini Helium, 2026-12-19）：
+        # 以前此处直接把 gate_searched_platforms 清空，导致每次开图核对都忘掉「P1 已经找过没门」，
+        # 随后重新选中唯一带拱门提示的 P1，引发 P1↔P2 无限横跳。改为按石台质心迁移保留。
+        self.gate_searched_platforms = {remap[a] for a in old_gate_searched if a in remap}
+        self.gate_miss_counts = {
+            remap[pid]: cnt for pid, cnt in old_gate_miss_counts.items() if pid in remap and cnt > 0
+        }
+        self.last_open_gates = [tuple(pt) for pt in graph_info.get("open_gates") or []]
+        self.last_blocked_gates = [tuple(pt) for pt in graph_info.get("blocked_gates") or []]
+        self.open_gate_platform_points = {}
+        for pt in self.last_open_gates:
+            best_pid: Optional[int] = None
+            best_cost = 1e18
+            for pid, pf in self.platforms.items():
+                bx, by, bw, bh = pf["bbox"]
+                cx, cy = pf["center"]
+                dx = max(0, bx - pt[0], pt[0] - (bx + bw))
+                dy = max(0, by - pt[1], pt[1] - (by + bh))
+                cost = (dx * dx + dy * dy) * 100.0 + ((cx - pt[0]) ** 2 + (cy - pt[1]) ** 2) * 0.01
+                if cost < best_cost:
+                    best_cost, best_pid = cost, pid
+            if best_pid is not None:
+                self.open_gate_platform_points.setdefault(best_pid, []).append(pt)
 
         base_player_pid = int(raw_player_pid)
         mapped_monsters: dict[int, list[tuple[int, int]]] = {
@@ -497,6 +538,44 @@ class FloorNavigator:
         self.gate_searched_platforms.add(self.current_platform_id)
         if self.gate_platform_id == self.current_platform_id:
             self.gate_platform_id = None
+
+    def record_open_gate_miss(self, pid: Optional[int] = None, count: int = 1) -> int:
+        """累计候选空门石台实机核验未见「开启之门」的次数（Antigravity / Gemini Helium, 2026-12-19）。"""
+        target = self.current_platform_id if pid is None else pid
+        if target is None:
+            return 0
+        new_cnt = self.gate_miss_counts.get(target, 0) + max(1, count)
+        self.gate_miss_counts[target] = new_cnt
+        return new_cnt
+
+    def try_reject_false_open_gates(self, min_misses: int = 2) -> bool:
+        """若本层所有候选空门都已实机核验无「开启之门」且存在堵门守卫，剔除假空门并切回清怪。
+
+        修复背景（Antigravity / Gemini Helium, 2026-12-19）：
+        瓦肯纪念碑第 3 层火盆拱门 P1 被误判为 open_gates，压制了 P0/P3 堵门守卫。
+        该方法不依赖特定火盆皮肤颜色阈值，仅凭实机 OCR 核验结果证伪假空门并回退打守卫。
+        """
+        if not self.minimap_verified_clear or not self.open_gate_platform_points or not self.last_blocked_gates:
+            return False
+        candidate_pids = set(self.open_gate_platform_points.keys())
+        if not all(self.gate_miss_counts.get(pid, 0) >= min_misses for pid in candidate_pids):
+            return False
+        added = False
+        for pid in candidate_pids:
+            for pt in self.open_gate_platform_points.get(pid, []):
+                if not any((pt[0] - ex) ** 2 + (pt[1] - ey) ** 2 <= 45 ** 2 for ex, ey in self.rejected_open_gates):
+                    self.rejected_open_gates.append(pt)
+                    added = True
+        if not added:
+            return False
+        self.minimap_verified_clear = False
+        self.zero_parse_streak = 0
+        self.zero_frames = 0
+        self.gate_platform_id = None
+        self.gate_searched_platforms = set()
+        self.gate_miss_counts = {}
+        self.open_gate_platform_points = {}
+        return True
 
     def mark_monster_defeated_on_platform(self, pid: Optional[int] = None) -> None:
         """当前石台打完一只活动怪：从内存怪点队列里扣掉一只，连清期间无需重开小地图。
