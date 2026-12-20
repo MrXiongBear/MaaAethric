@@ -1,4 +1,4 @@
-# MaaAethric v1.5.10 · 纪念碑与本地副本
+# MaaAethric v1.5.10-fix1 · 纪念碑与本地副本
 
 主控台勾选要打的碑，每座可固定路线或自动分配。按「座」计算所有勾选目标的总进场次数，按「轮」则每轮处理所有勾选的碑。战败或已过期且无续打入口的碑计入本次进场，均不算通关。冷却等待不计次数，断线续打不重复计数。三种玩法都可填 0 持续运行，点击开始后分别记住设置。
 
@@ -50,7 +50,7 @@
 
 ### 绿色便携版（免装 Python）
 
-在 [GitHub Releases](https://github.com/MrXiongBear/MaaAethric/releases/latest) 下载最新的 `MaaAethric_v1.5.10_win64.zip`，完整解压后双击 `MaaAethric.vbs` 打开桌面客户端。包内自带精简 Python 3.12 运行时与 OCR 模型。
+在 [GitHub Releases](https://github.com/MrXiongBear/MaaAethric/releases/latest) 下载最新的 `MaaAethric_v1.5.10-fix1_win64.zip`，完整解压后双击 `MaaAethric.vbs` 打开桌面客户端。包内自带精简 Python 3.12 运行时与 OCR 模型。
 
 ```bat
 :: 解压后目录里直接跑（不需要装 Python / 不需要 pip install）
@@ -72,7 +72,7 @@ py -3.12 -m venv .venv
 
 需要自定义本机 MuMu 路径时，把 `config/user.example.json` 复制为 `config/user.json` 再修改；`config/user.json`、`logs/`、`state/` 和 `dist/` 均不会进入 Git 历史。
 
-### 桌面客户端（v1.5.10）
+### 桌面客户端（v1.5.10-fix1）
 
 双击根目录的 **`MaaAethric.vbs`**：
 
